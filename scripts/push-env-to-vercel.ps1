@@ -24,7 +24,7 @@ if (-not (Test-Path $envFile)) {
     throw "No .env file found at $envFile"
 }
 
-$keys = @("SF_CLIENT_ID", "SF_CLIENT_SECRET", "SF_LOGIN_URL", "SF_API_VERSION", "SF_USERNAME")
+$keys = @("SF_CLIENT_ID", "SF_CLIENT_SECRET", "SF_LOGIN_URL", "SF_API_VERSION", "SF_ENV")
 
 $values = @{}
 foreach ($line in Get-Content $envFile) {
@@ -35,10 +35,18 @@ foreach ($line in Get-Content $envFile) {
     if ($keys -contains $name -and $value) { $values[$name] = $value }
 }
 
-foreach ($required in @("SF_CLIENT_ID", "SF_CLIENT_SECRET")) {
+foreach ($required in @("SF_CLIENT_ID", "SF_CLIENT_SECRET", "SF_LOGIN_URL", "SF_API_VERSION")) {
     if (-not $values.ContainsKey($required)) {
         throw "$required is missing or empty in .env"
     }
+}
+
+if ($values["SF_API_VERSION"] -notmatch '^v\d+\.\d$') {
+    throw "SF_API_VERSION must look like v68.0 (found a placeholder or invalid value)"
+}
+
+if ($values["SF_LOGIN_URL"] -notmatch '\.my\.salesforce\.com/?$') {
+    throw "SF_LOGIN_URL must be your org's My Domain URL (https://<domain>.my.salesforce.com)"
 }
 
 Push-Location $root

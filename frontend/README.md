@@ -1,16 +1,34 @@
-# React + Vite
+# SF TestHub - Dashboard
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React (Vite) dashboard for the Salesforce test automation framework.
+It shows backend/database status, runs the full test suite, shows per-test
+results and the execution history stored in the database.
 
-Currently, two official plugins are available:
+See the main [README](../README.md) for setup, environment variables and
+deployment.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Development
 
-## React Compiler
+Start the API first (from the project root):
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+    uvicorn backend.main:app --port 8000
 
-## Expanding the Oxlint configuration
+Then:
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+    npm install
+    npm run dev      # http://localhost:5173, /api is proxied to port 8000
+    npm run build    # production build into dist/
+    npm run lint     # oxlint
+
+## Configuration
+
+API calls go to `/api` on the same site, so no configuration is needed
+locally or on Vercel. To use an API hosted elsewhere, create `.env` from
+`.env.example` and set `VITE_API_BASE_URL` (build-time variable).
+
+## Files
+
+    src/App.jsx           Dashboard UI
+    src/App.css           Styles
+    src/services/api.js   API client (health, run tests, run history)
+    vite.config.js        Dev-server proxy for /api
