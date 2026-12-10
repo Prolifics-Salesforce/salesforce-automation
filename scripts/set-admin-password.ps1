@@ -24,19 +24,13 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "vercel-helpers.ps1")
 
 function Read-Secret([string]$Prompt) {
     $secure = Read-Host -Prompt $Prompt -AsSecureString
     $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
     try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) }
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
-}
-
-function Set-VercelVar([string]$Name, [string]$Value) {
-    Write-Host "Setting $Name on Vercel..."
-    & vercel env add $Name --environment "production,preview" --value $Value `
-        --sensitive --force --yes --project $Project --scope $Scope *> $null
-    if ($LASTEXITCODE -ne 0) { throw "Failed to set $Name" }
 }
 
 $admin = Read-Secret "Admin password (min 10 characters)"
@@ -49,25 +43,22 @@ if ($portal -and $portal -eq $admin) { throw "Use a different password for every
 
 Push-Location $root
 try {
-    $existing = (& vercel env ls --project $Project --scope $Scope 2>$null) -join "`n"
+    $existing = Get-VercelEnvNames $Project $Scope
 
-    Set-VercelVar "ADMIN_PASSWORD" $admin
-    if ($portal) { Set-VercelVar "PORTAL_PASSWORD" $portal }
+    Set-VercelVar "ADMIN_PASSWORD" $admin $Project $Scope
+    if ($portal) { Set-VercelVar "PORTAL_PASSWORD" $portal $Project $Scope }
 
-    if ($existing -match '(?m)^\s*SETTINGS_KEY\b') {
+    if ($existing -contains "SETTINGS_KEY") {
         Write-Host "SETTINGS_KEY already exists; keeping it."
     }
     else {
         $bytes = New-Object byte[] 32
         [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-        Set-VercelVar "SETTINGS_KEY" ([Convert]::ToBase64String($bytes))
+        Set-VercelVar "SETTINGS_KEY" ([Convert]::ToBase64String($bytes)) $Project $Scope
     }
 
     Write-Host "Done."
-    if (-not $NoDeploy) {
-        Write-Host "Redeploying production so the new values take effect..."
-        & vercel deploy --prod --yes --project $Project --scope $Scope
-    }
+    if (-not $NoDeploy) { Invoke-VercelDeploy $Project $Scope }
 }
 finally {
     $admin = $null; $confirm = $null; $portal = $null

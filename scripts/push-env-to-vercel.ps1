@@ -18,6 +18,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "vercel-helpers.ps1")
 $envFile = Join-Path $root ".env"
 
 if (-not (Test-Path $envFile)) {
@@ -52,18 +53,12 @@ if ($values["SF_LOGIN_URL"] -notmatch '\.my\.salesforce\.com/?$') {
 Push-Location $root
 try {
     foreach ($name in $values.Keys) {
-        Write-Host "Setting $name on Vercel..."
-        & vercel env add $name --environment "production,preview" --value $values[$name] `
-            --sensitive --force --yes --project $Project --scope $Scope *> $null
-        if ($LASTEXITCODE -ne 0) { throw "Failed to set $name" }
+        Set-VercelVar $name $values[$name] $Project $Scope
     }
 
     Write-Host "Done: $($values.Count) variable(s) set."
 
-    if (-not $NoDeploy) {
-        Write-Host "Redeploying production so the new values take effect..."
-        & vercel deploy --prod --yes --project $Project --scope $Scope
-    }
+    if (-not $NoDeploy) { Invoke-VercelDeploy $Project $Scope }
 }
 finally {
     Pop-Location

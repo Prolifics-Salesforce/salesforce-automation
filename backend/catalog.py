@@ -23,8 +23,10 @@ _cache = {"at": 0.0, "data": None, "key": None}
 
 # Never hand server secrets to test code (browser-written tests run here).
 _SECRET_ENV = re.compile(
-    r"^(DATABASE_URL|POSTGRES_.*|PG[A-Z]*|NEON_.*|PORTAL_.*|ADMIN_PASSWORD|"
-    r"SETTINGS_KEY|VERCEL_OIDC_TOKEN|SF_.*)$"
+    r"^(DATABASE_URL.*|POSTGRES_.*|PG[A-Z]*|NEON_.*|PORTAL_.*|ADMIN_PASSWORD|"
+    r"SETTINGS_KEY|VERCEL_.*|AWS_.*|SF_.*|"
+    r".*(SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|API_KEY|ACCESS_KEY).*)$",
+    re.IGNORECASE,
 )
 
 MODULE_LABELS = {
