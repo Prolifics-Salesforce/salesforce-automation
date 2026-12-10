@@ -38,3 +38,6 @@ pytestdebug.log
 node_modules/
 frontend/dist/
 .vercel
+
+.vercel
+.env*

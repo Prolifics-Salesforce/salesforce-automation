@@ -59,3 +59,39 @@ The framework separates:
 
 Never commit .env files, Salesforce credentials,
 access tokens or private keys to Git.
+
+## Web Dashboard and API
+
+- `frontend/` - React (Vite) dashboard
+- `backend/` - FastAPI app: `/api/health`, `/api/tests/run-all`,
+  `/api/runs`, `/api/runs/{id}` (docs at `/api/docs`)
+- `api/index.py` - Vercel serverless entry point for the FastAPI app
+- Test runs and per-test results are stored in Postgres (Neon)
+
+### Run locally
+
+    .venv\Scripts\activate
+    uvicorn backend.main:app --port 8000
+
+In a second terminal:
+
+    cd frontend
+    npm install
+    npm run dev
+
+Open http://localhost:5173 (Vite proxies `/api` to port 8000).
+Without `DATABASE_URL` in `.env`, everything works except history.
+
+## Deploy (Vercel)
+
+Production: https://salesforce-automation-omega.vercel.app
+
+One project serves both the dashboard and the API (see `vercel.json`).
+Database variables come from the Neon integration. To copy the
+Salesforce settings from your local `.env` to Vercel and redeploy:
+
+    powershell -ExecutionPolicy Bypass -File scripts\push-env-to-vercel.ps1
+
+To deploy code changes, from the project root:
+
+    vercel deploy --prod --yes --project salesforce-automation --scope prolifics-si-team

@@ -310,10 +310,11 @@ body {
     grid-template-columns: 1fr 1fr;
   }
 
-  .status-dot.offline {
-    background: #f87171;
-  }
+}
 
+.status-dot.offline {
+  background: #f87171;
+}
 
 /* Execution Results */
 
@@ -363,4 +364,116 @@ body {
   overflow-y: auto;
 }
 
+/* Status pills */
+
+.status-pills {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.badge {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  background: #27272a;
+  color: #d4d4d8;
+}
+
+.badge.passed { background: rgba(74, 222, 128, 0.12); color: #4ade80; }
+.badge.failed,
+.badge.error,
+.badge.timeout { background: rgba(248, 113, 113, 0.12); color: #f87171; }
+.badge.skipped,
+.badge.no_tests { background: rgba(250, 204, 21, 0.12); color: #facc15; }
+
+/* Per-test results and history */
+
+.test-list {
+  margin-top: 15px;
+  border: 1px solid #27272a;
+  border-radius: 8px;
+}
+
+.test-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-bottom: 1px solid #27272a;
+  font-size: 12px;
+}
+
+.test-row:last-child { border-bottom: none; }
+
+.test-row .test-name {
+  font-family: ui-monospace, Consolas, monospace;
+  color: #d4d4d8;
+  overflow-wrap: anywhere;
+}
+
+.test-row .test-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #71717a;
+  white-space: nowrap;
+}
+
+.test-message {
+  padding: 0 14px 11px;
+  color: #f87171;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.history-panel { margin-top: 20px; }
+
+.history-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  margin-top: 10px;
+}
+
+.history-table th {
+  text-align: left;
+  color: #71717a;
+  font-weight: 500;
+  font-size: 12px;
+  padding: 10px 8px;
+  border-bottom: 1px solid #27272a;
+}
+
+.history-table td {
+  padding: 12px 8px;
+  border-bottom: 1px solid #1f1f23;
+  color: #d4d4d8;
+}
+
+.history-table tr.clickable { cursor: pointer; }
+.history-table tr.clickable:hover td { background: #17171b; }
+.history-table tr.selected td { background: #1c1c2b; }
+
+.link-button {
+  background: none;
+  border: none;
+  color: #a5b4fc;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.notice {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(250, 204, 21, 0.08);
+  border: 1px solid rgba(250, 204, 21, 0.25);
+  color: #facc15;
+  font-size: 12px;
 }
