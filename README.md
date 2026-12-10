@@ -46,22 +46,36 @@ multi-select picklist `Service_Interest__c` on **Lead** containing the values
 AI, Data, SAP, Salesforce, QE and Cloud. Against an org without that field
 those tests fail; adjust `tests/api/metadata/` for your org.
 
-## 2. Environment Variables
+## 2. Salesforce Orgs and Environment Variables
+
+**Recommended: add orgs in the portal.** Open **Settings → Salesforce orgs →
+Add org** (admin only), paste the My Domain URL, API version, Consumer Key and
+Consumer Secret, press **Test connection**, then save. Add as many orgs as you
+need (Dev, QA, UAT...); pick one per run in the Run dialog, and every run is
+tagged with the org it used. Secrets are encrypted in the database
+(`SETTINGS_KEY`) and are never sent back to the browser.
+
+The `SF_*` variables below are optional: when set, they appear as a read-only
+"Server environment" org, used when no org is saved in the portal. They are
+also what `pytest` uses from the command line.
 
 Copy `.env.example` to `.env` and fill it in. Never commit `.env`.
 
 | Variable | Required | Description |
 |---|---|---|
-| `SF_CLIENT_ID` | Yes | Consumer Key of the Salesforce app |
-| `SF_CLIENT_SECRET` | Yes | Consumer Secret of the Salesforce app |
-| `SF_LOGIN_URL` | Yes | Org My Domain URL (`https://<domain>.my.salesforce.com`) |
-| `SF_API_VERSION` | Yes | REST API version, e.g. `v68.0` |
+| `SF_CLIENT_ID` | CLI only | Consumer Key of the Salesforce app |
+| `SF_CLIENT_SECRET` | CLI only | Consumer Secret of the Salesforce app |
+| `SF_LOGIN_URL` | CLI only | Org My Domain URL (`https://<domain>.my.salesforce.com`) |
+| `SF_API_VERSION` | CLI only | REST API version, e.g. `v68.0` |
 | `SF_ENV` | No | Environment label (default from `config/config.yaml`) |
 | `DATABASE_URL` | No locally / auto on Vercel | Postgres URL for run history |
 | `TEST_RUN_TIMEOUT` | No | Seconds per dashboard run (default 270, max ~290) |
 | `CORS_ORIGINS` | No | Only if dashboard and API are on different sites |
-| `PORTAL_PASSWORD` | No | Enables portal sign-in with this password |
-| `PORTAL_SECRET` | No | Key for signing sessions (defaults to the password) |
+| `ADMIN_PASSWORD` | For setup in the browser | Admin sign-in: manage orgs, write tests |
+| `SETTINGS_KEY` | Recommended | Encryption key for org secrets in the database |
+| `PORTAL_PASSWORD` | No | Everyone must sign in to view and run tests |
+| `PORTAL_SECRET` | No | Key for signing sessions (defaults to the passwords) |
+| `PORTAL_WORKSPACE` | No | Folder for the test workspace (default: system temp) |
 
 `SF_USERNAME` and `SF_PRIVATE_KEY_PATH` are not used by the current login
 method. The dashboard has its own optional `frontend/.env` (see
@@ -116,7 +130,15 @@ hosted database locally, add its URL to `.env`
 - **Run scopes** - full suite, selected modules, selected tests, optionally
   filtered by a pytest marker (`@smoke`, `@regression`, ...). Only one run
   executes at a time
-- **Environment** - Salesforce, database, runtime and access status
+- **Settings** - several named Salesforce orgs (add, edit, test the
+  connection, set a default), encrypted secrets, access, database and
+  runtime status, and a step-by-step guide for creating the Salesforce app
+- **Org picker** - each run targets the chosen org; history shows the org
+- **Write tests in the browser** (admin) - Test cases → New test: code
+  editor with line numbers, live syntax check, ready-made snippets
+  (field checks, picklists, SOQL, create/delete, negative cases) and `.py`
+  upload. Saved in the database and run exactly like repository tests,
+  with the same `sf_client` / `metadata_service` fixtures
 - **Command menu** (`Ctrl K` or `/`): jump to pages, runs and tests, start
   module runs, switch theme. Shortcuts: `R` run tests, `G` then `D`/`R`/`T`/`E`
   to change page, `←`/`→` between runs on a run page
@@ -124,7 +146,8 @@ hosted database locally, add its URL to `.env`
   and data on hover; data is cached and refreshed in the background
 - Light and dark themes (solid colors), motion that respects the OS
   "reduce motion" setting, keyboard accessible, bottom tab bar on phones
-- Optional password sign-in (`PORTAL_PASSWORD`)
+- Roles: optional sign-in for everyone (`PORTAL_PASSWORD`) and an admin
+  role (`ADMIN_PASSWORD`) for changing orgs and tests
 
 ## 5. API
 
@@ -137,7 +160,13 @@ Interactive docs: `/api/docs`
 | POST | `/api/auth/login`, `/api/auth/logout` | Portal sign-in (when `PORTAL_PASSWORD` is set) |
 | GET | `/api/config` | Environment details (no secrets) |
 | GET | `/api/tests` | Test catalog with per-test history and stats |
-| POST | `/api/runs` | Start a run: `{"modules": [], "nodeids": [], "marker": null}` |
+| POST | `/api/runs` | Start a run: `{"modules": [], "nodeids": [], "marker": null, "connection_id": "3"}` |
+| GET | `/api/connections` | Saved orgs (no secrets) |
+| POST, PUT, DELETE | `/api/connections[/{id}]` | Manage orgs (admin) |
+| POST | `/api/connections/{id}/check` | Test a saved org's sign-in |
+| POST | `/api/connections/check` | Test unsaved values (admin) |
+| GET | `/api/custom-tests[/{id}]` | Tests written in the portal |
+| POST, PUT, DELETE | `/api/custom-tests[/{id}]` | Manage them (admin) |
 | GET | `/api/runs?limit&offset&status` | Run history |
 | GET | `/api/runs/{id}` | One run with per-test results and output |
 | GET | `/api/runs/{id}/junit.xml` | JUnit XML export for CI tools |
@@ -153,8 +182,16 @@ serves both the dashboard and the API. The database is a Neon Postgres
 created through the Vercel Marketplace; it sets `DATABASE_URL` and related
 variables on the project automatically.
 
-**Salesforce settings** - after filling in `.env`, copy them to Vercel and
-redeploy (values are stored as Sensitive and never printed):
+**Admin access (once)** - sets `ADMIN_PASSWORD`, optionally
+`PORTAL_PASSWORD`, and a random `SETTINGS_KEY` on Vercel, then redeploys.
+Passwords are typed hidden:
+
+    powershell -ExecutionPolicy Bypass -File scripts\set-admin-password.ps1
+
+Then sign in as admin under **Settings** and add your orgs there.
+
+**Salesforce settings from `.env` (optional)** - copies `SF_*` to Vercel
+and redeploys (values are stored as Sensitive and never printed):
 
     powershell -ExecutionPolicy Bypass -File scripts\push-env-to-vercel.ps1
 
@@ -172,6 +209,14 @@ function limit (`vercel.json`). For longer suites, run pytest from the
 command line or CI.
 
 ## Security
+
+- Org client secrets are encrypted at rest (Fernet, key from `SETTINGS_KEY`)
+  and are write-only: the API never returns them.
+- Login URLs must be `https://*.salesforce.com`, so the server only ever
+  sends credentials to Salesforce.
+- Tests written in the portal run as Python on the server, so only admins
+  can create or change them; their process gets the selected org's
+  credentials but not the database URL, passwords or other server secrets.
 
 - Never commit `.env`, `.env.local`, Salesforce credentials, access tokens
   or private keys (all are in `.gitignore` and `.vercelignore`).

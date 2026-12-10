@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Respons
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from backend import auth, catalog, db
+from backend import auth, catalog, connections, custom_tests, db, secretbox
 from backend.test_runner import DEFAULT_TIMEOUT, run_tests
 from framework.config.settings import settings
 from framework.utilities.logger import get_logger
@@ -17,7 +17,7 @@ from framework.utilities.logger import get_logger
 
 logger = get_logger(__name__)
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 
 app = FastAPI(
     title="SF TestHub API",
@@ -50,10 +50,11 @@ async def no_store_api_responses(request: Request, call_next):
 
 public = APIRouter(prefix="/api")
 protected = APIRouter(prefix="/api", dependencies=[Depends(auth.require_auth)])
+admin = APIRouter(prefix="/api", dependencies=[Depends(auth.require_auth), Depends(auth.require_admin)])
 
 
 def _salesforce_configured():
-    return bool(os.getenv("SF_CLIENT_ID") and os.getenv("SF_CLIENT_SECRET"))
+    return connections.any_configured()
 
 
 def _iso(row):
@@ -96,24 +97,31 @@ class LoginRequest(BaseModel):
     password: str = Field(..., max_length=256)
 
 
-@public.get("/auth/session")
-def session(request: Request):
+def _session(request, role=None):
+    role = role or auth.request_role(request)
     return {
         "auth_enabled": auth.is_enabled(),
-        "authenticated": auth.is_authenticated(request),
+        "authenticated": not auth.is_enabled() or role is not None,
+        "admin_enabled": auth.admin_enabled(),
+        "is_admin": auth.admin_enabled() and role == "admin",
+        "role": role,
     }
+
+
+@public.get("/auth/session")
+def session(request: Request):
+    return _session(request)
 
 
 @public.post("/auth/login")
 def login(body: LoginRequest, request: Request, response: Response):
-    if not auth.is_enabled():
-        return {"authenticated": True, "auth_enabled": False}
-    if not auth.check_password(body.password):
+    role = auth.role_for_password(body.password)
+    if not role:
         time.sleep(1)  # slow down guessing
         raise HTTPException(status_code=401, detail="Incorrect password")
     response.set_cookie(
         auth.COOKIE_NAME,
-        auth.create_token(),
+        auth.create_token(role),
         max_age=auth.SESSION_SECONDS,
         httponly=True,
         secure=request.url.scheme == "https"
@@ -121,7 +129,7 @@ def login(body: LoginRequest, request: Request, response: Response):
         samesite="lax",
         path="/",
     )
-    return {"authenticated": True, "auth_enabled": True}
+    return _session(request, role)
 
 
 @public.post("/auth/logout")
@@ -165,6 +173,9 @@ def get_config():
             "run_timeout_s": DEFAULT_TIMEOUT,
         },
         "auth_enabled": auth.is_enabled(),
+        "admin_enabled": auth.admin_enabled(),
+        "settings_key": secretbox.has_dedicated_key(),
+        "connections": len(connections.list_connections()),
     }
 
 
@@ -205,6 +216,7 @@ class RunRequest(BaseModel):
     modules: List[str] = Field(default_factory=list, max_length=50)
     marker: Optional[str] = Field(default=None, max_length=64)
     nodeids: List[str] = Field(default_factory=list, max_length=500)
+    connection_id: Optional[str] = Field(default=None, max_length=20)
 
 
 def _execute(body: RunRequest, trigger="Portal"):
@@ -212,13 +224,16 @@ def _execute(body: RunRequest, trigger="Portal"):
         args, label, selection = catalog.build_selection(
             modules=body.modules, marker=body.marker, nodeids=body.nodeids
         )
+        creds = connections.resolve(body.connection_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+    environment = (creds or {}).get("environment") or settings.environment
+    selection["connection_id"] = body.connection_id
     run_id = None
     if db.is_enabled():
         try:
-            run_id = db.start_run(label, selection, trigger, settings.environment)
+            run_id = db.start_run(label, selection, trigger, environment, creds)
         except db.RunInProgress as exc:
             raise HTTPException(
                 status_code=409,
@@ -226,7 +241,7 @@ def _execute(body: RunRequest, trigger="Portal"):
             )
 
     try:
-        run = run_tests(args)
+        run = run_tests(args, extra_env=connections.run_env(creds))
     except Exception as exc:
         logger.exception("Test runner crashed")
         if run_id:
@@ -247,7 +262,9 @@ def _execute(body: RunRequest, trigger="Portal"):
         scope_label=label,
         selection=selection,
         trigger=trigger,
-        environment=settings.environment,
+        environment=environment,
+        connection_id=(creds or {}).get("db_id"),
+        connection_name=(creds or {}).get("name"),
         db_error=db_error,
         total=run["summary"]["total"],
         passed=run["summary"]["passed"],
@@ -356,5 +373,136 @@ def get_stats(window: int = 30):
     return stats
 
 
+# ---------------------------------------------------- Salesforce connections
+
+class ConnectionBody(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=60)
+    login_url: Optional[str] = Field(default=None, max_length=255)
+    api_version: Optional[str] = Field(default=None, max_length=10)
+    client_id: Optional[str] = Field(default=None, max_length=255)
+    client_secret: Optional[str] = Field(default=None, max_length=255)
+    environment: Optional[str] = Field(default=None, max_length=20)
+    is_default: Optional[bool] = None
+
+
+def _bad_request(exc):
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+@protected.get("/connections")
+def list_connections():
+    return {"connections": connections.list_connections(), "database_enabled": db.is_enabled()}
+
+
+@protected.post("/connections/{conn_id}/check")
+def check_connection(conn_id: str):
+    try:
+        return connections.check_saved(conn_id)
+    except ValueError as exc:
+        raise _bad_request(exc)
+
+
+@admin.post("/connections")
+def create_connection(body: ConnectionBody):
+    try:
+        return connections.create(body.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise _bad_request(exc)
+
+
+@admin.post("/connections/check")
+def check_draft_connection(body: ConnectionBody, id: Optional[int] = None):
+    try:
+        return connections.check_draft(body.model_dump(exclude_none=True), conn_id=id)
+    except ValueError as exc:
+        raise _bad_request(exc)
+
+
+@admin.put("/connections/{conn_id}")
+def update_connection(conn_id: int, body: ConnectionBody):
+    try:
+        return connections.update(conn_id, body.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise _bad_request(exc)
+
+
+@admin.post("/connections/{conn_id}/default")
+def default_connection(conn_id: int):
+    try:
+        connections.set_default(conn_id)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return {"ok": True}
+
+
+@admin.delete("/connections/{conn_id}")
+def delete_connection(conn_id: int):
+    try:
+        connections.delete(conn_id)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return {"ok": True}
+
+
+# ------------------------------------------------- browser-written tests
+
+class CustomTestBody(BaseModel):
+    module: str = Field(..., max_length=41)
+    filename: str = Field(..., max_length=70)
+    content: str = Field(..., max_length=100_000)
+    description: Optional[str] = Field(default=None, max_length=200)
+
+
+class AnalyseBody(BaseModel):
+    content: str = Field(..., max_length=100_000)
+
+
+@protected.get("/custom-tests")
+def list_custom_tests():
+    return {"tests": custom_tests.list_all(), "database_enabled": db.is_enabled()}
+
+
+@protected.get("/custom-tests/{test_id}")
+def get_custom_test(test_id: int):
+    try:
+        return custom_tests.get(test_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@admin.post("/custom-tests/analyse")
+def analyse_custom_test(body: AnalyseBody):
+    try:
+        return {"ok": True, **custom_tests.analyse(body.content)}
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "tests": []}
+
+
+@admin.post("/custom-tests")
+def create_custom_test(body: CustomTestBody):
+    try:
+        return custom_tests.create(body.module, body.filename, body.content, body.description)
+    except ValueError as exc:
+        raise _bad_request(exc)
+
+
+@admin.put("/custom-tests/{test_id}")
+def update_custom_test(test_id: int, body: CustomTestBody):
+    try:
+        return custom_tests.update(test_id, body.module, body.filename, body.content, body.description)
+    except ValueError as exc:
+        raise _bad_request(exc)
+
+
+@admin.delete("/custom-tests/{test_id}")
+def delete_custom_test(test_id: int):
+    try:
+        custom_tests.delete(test_id)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return {"ok": True}
+
+
 app.include_router(public)
 app.include_router(protected)
+app.include_router(admin)

@@ -36,6 +36,8 @@ function Gate() {
         <Route path="runs" element={<Pages.Runs />} />
         <Route path="runs/:id" element={<Pages.RunDetail />} />
         <Route path="tests" element={<Pages.Tests />} />
+        <Route path="tests/new" element={<Pages.TestEditor />} />
+        <Route path="tests/edit/:id" element={<Pages.TestEditor />} />
         <Route path="settings" element={<Pages.Settings />} />
         <Route path="*" element={<NotFound />} />
       </Route>

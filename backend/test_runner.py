@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from backend.catalog import PROJECT_ROOT, child_env
+from backend.catalog import child_env
 from framework.utilities.logger import get_logger
 
 
@@ -37,10 +37,15 @@ def summarise(tests):
     return summary
 
 
-def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT):
-    """Run pytest with the given (already validated) arguments."""
+def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None):
+    """Run pytest with the given (already validated) arguments.
+
+    extra_env: Salesforce credentials of the selected connection.
+    """
+    from backend import custom_tests
 
     pytest_args = pytest_args or ["tests/"]
+    root, _ = custom_tests.workspace()
 
     logger.info("Starting Pytest execution: %s", " ".join(pytest_args))
 
@@ -63,11 +68,11 @@ def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT):
         try:
             result = subprocess.run(
                 command,
-                cwd=PROJECT_ROOT,
+                cwd=root,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
-                env=child_env({"PORTAL_RESULTS_OUT": str(results_path)}),
+                env=child_env({**(extra_env or {}), "PORTAL_RESULTS_OUT": str(results_path)}),
             )
             return_code = result.returncode
             output = result.stdout

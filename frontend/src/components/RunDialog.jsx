@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Play, TriangleAlert } from 'lucide-react'
+import { Link } from 'react-router'
 import { usePortal } from '../context/PortalContext'
 import { api } from '../lib/api'
 import { plural } from '../lib/format'
@@ -9,17 +10,25 @@ import { Alert, Modal, SkeletonRows } from './ui'
  * preset: { mode: 'all' | 'modules' | 'tests', modules?: [], nodeids?: [], marker?, label? }
  */
 export default function RunDialog({ preset }) {
-  const { closeRunDialog, startRun, health } = usePortal()
+  const { closeRunDialog, startRun } = usePortal()
   const [catalog, setCatalog] = useState(null)
   const [error, setError] = useState(null)
   const [mode, setMode] = useState(preset?.mode || 'all')
   const [modules, setModules] = useState(preset?.modules || [])
   const [marker, setMarker] = useState(preset?.marker || '')
+  const [connections, setConnections] = useState(null)
+  const [connectionId, setConnectionId] = useState('')
   const nodeids = useMemo(() => preset?.nodeids || [], [preset])
 
   useEffect(() => {
     api.tests().then(setCatalog).catch(setError)
-  }, [])
+    api.connections().then(d => {
+      const list = d.connections || []
+      setConnections(list)
+      const preferred = list.find(c => String(c.id) === String(preset?.connectionId)) || list.find(c => c.is_default) || list[0]
+      if (preferred) setConnectionId(String(preferred.id))
+    }).catch(() => setConnections([]))
+  }, [preset])
 
   const matching = useMemo(() => {
     if (!catalog) return []
@@ -35,7 +44,7 @@ export default function RunDialog({ preset }) {
   }
 
   function submit() {
-    const selection = { modules: [], nodeids: [], marker: marker || null }
+    const selection = { modules: [], nodeids: [], marker: marker || null, connection_id: connectionId || null }
     let label = 'Full suite'
     if (mode === 'modules') {
       selection.modules = modules
@@ -46,6 +55,8 @@ export default function RunDialog({ preset }) {
       label = preset?.label || plural(nodeids.length, 'selected test')
     }
     if (marker) label += ` · @${marker}`
+    const org = connections?.find(c => String(c.id) === connectionId)
+    if (org) label += ` → ${org.name}`
     startRun(selection, label)
   }
 
@@ -80,9 +91,10 @@ export default function RunDialog({ preset }) {
         </>
       )}
     >
-      {health && !health.salesforce_configured && (
+      {connections && !connections.length && (
         <Alert tone="warning" icon={TriangleAlert}>
-          Salesforce credentials are not configured on the server, so tests that call Salesforce will error.
+          No Salesforce org is connected, so tests that call Salesforce will error.{' '}
+          <Link to="/settings" onClick={closeRunDialog}>Add an org in Settings</Link>.
         </Alert>
       )}
       {error && <Alert tone="danger">Could not load the test catalog: {error.message}</Alert>}
@@ -137,6 +149,20 @@ export default function RunDialog({ preset }) {
               )}
             </div>
           </fieldset>
+
+          {connections?.length > 0 && (
+            <label className="field">
+              Salesforce org
+              <select className="select" value={connectionId} onChange={e => setConnectionId(e.target.value)}>
+                {connections.map(c => (
+                  <option key={c.id} value={String(c.id)}>
+                    {c.name}{c.environment ? ` (${c.environment.toUpperCase()})` : ''}{c.is_default ? ' · default' : ''}
+                  </option>
+                ))}
+              </select>
+              <span className="hint">{connections.find(c => String(c.id) === connectionId)?.login_host}</span>
+            </label>
+          )}
 
           <label className="field">
             Tag filter

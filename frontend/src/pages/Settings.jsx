@@ -1,7 +1,13 @@
-import { CircleCheck, CircleX, Cloud, Database, KeyRound, Server, ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-react'
-import { useData } from '../context/PortalContext'
-import { Q } from '../lib/query'
-import { Alert, Card, SkeletonRows } from '../components/ui'
+import { useState } from 'react'
+import {
+  CircleCheck, CircleX, Cloud, Database, Eye, EyeOff, KeyRound, Loader, LogIn,
+  Pencil, Plug, Plus, Server, ShieldAlert, ShieldCheck, Star, Trash2, TriangleAlert,
+} from 'lucide-react'
+import { useData, usePortal } from '../context/PortalContext'
+import { api } from '../lib/api'
+import { fetchQuery, Q } from '../lib/query'
+import { relativeTime } from '../lib/format'
+import { Alert, Card, EmptyState, Modal, SkeletonRows } from '../components/ui'
 
 function Check({ ok, okText, badText, warn }) {
   if (ok) return <span className="badge passed"><CircleCheck size={13} aria-hidden="true" />{okText}</span>
@@ -16,89 +22,399 @@ function Title({ icon: Icon, children }) {
   return <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}><Icon size={15} aria-hidden="true" />{children}</span>
 }
 
+const EMPTY_FORM = {
+  name: '', login_url: '', api_version: 'v68.0', client_id: '', client_secret: '', environment: '', is_default: false,
+}
+
+function CheckResult({ result }) {
+  if (!result) return null
+  return (
+    <div className={`check-result ${result.ok ? 'ok' : 'bad'}`} role="status">
+      {result.ok ? <CircleCheck size={15} aria-hidden="true" /> : <CircleX size={15} aria-hidden="true" />}
+      <span>{result.message || result.error}</span>
+    </div>
+  )
+}
+
+function ConnectionForm({ initial, onClose, onSaved }) {
+  const editing = !!initial
+  const { notify } = usePortal()
+  const [form, setForm] = useState(() => (editing
+    ? { ...EMPTY_FORM, ...initial, client_secret: '', environment: initial.environment || '' }
+    : EMPTY_FORM))
+  const [showSecret, setShowSecret] = useState(false)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [check, setCheck] = useState(null)
+
+  const set = key => e => {
+    const value = e.target.type === 'checkbox' ? e.target.checked : e.target.value
+    setForm(f => ({ ...f, [key]: value }))
+    setCheck(null)
+  }
+
+  const body = () => {
+    const b = {
+      name: form.name, login_url: form.login_url, api_version: form.api_version,
+      client_id: form.client_id, environment: form.environment, is_default: form.is_default,
+    }
+    if (form.client_secret) b.client_secret = form.client_secret
+    return b
+  }
+
+  async function test() {
+    setBusy('test'); setError(''); setCheck(null)
+    try {
+      setCheck(await api.checkDraft(body(), editing ? initial.id : undefined))
+    } catch (e) {
+      setCheck({ ok: false, message: e.message })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function save(e) {
+    e.preventDefault()
+    setBusy('save'); setError('')
+    try {
+      const saved = editing ? await api.updateConnection(initial.id, body()) : await api.createConnection(body())
+      notify({ tone: 'success', title: editing ? 'Connection updated' : 'Connection added', text: saved.name, duration: 3500 })
+      onSaved()
+      onClose()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  return (
+    <Modal
+      title={editing ? `Edit ${initial.name}` : 'Add Salesforce org'}
+      onClose={onClose}
+      width={620}
+      footer={(
+        <>
+          <button type="button" className="btn" onClick={test} disabled={!!busy}>
+            {busy === 'test' ? <Loader size={14} className="spin" /> : <Plug size={14} />} Test connection
+          </button>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn" onClick={onClose}>Cancel</button>
+            <button type="submit" form="connection-form" className="btn primary" disabled={!!busy}>
+              {busy === 'save' && <Loader size={14} className="spin" />} {editing ? 'Save changes' : 'Add org'}
+            </button>
+          </div>
+        </>
+      )}
+    >
+      <form id="connection-form" className="form-grid" onSubmit={save}>
+        <label className="field">
+          Name
+          <input className="input" required value={form.name} onChange={set('name')} placeholder="QA sandbox" maxLength={60} autoFocus />
+        </label>
+        <label className="field">
+          Environment label <span className="hint">Shown on runs, e.g. dev, qa, uat</span>
+          <input className="input" value={form.environment} onChange={set('environment')} placeholder="qa" maxLength={20} />
+        </label>
+        <label className="field span-2">
+          My Domain URL
+          <input className="input mono" required value={form.login_url} onChange={set('login_url')} placeholder="https://yourcompany--qa.sandbox.my.salesforce.com" />
+          <span className="hint">Setup → My Domain. Must end in .my.salesforce.com.</span>
+        </label>
+        <label className="field">
+          API version
+          <input className="input mono" required value={form.api_version} onChange={set('api_version')} placeholder="v68.0" maxLength={10} />
+        </label>
+        <label className="field">
+          Consumer key (Client ID)
+          <input className="input mono" required={!editing} value={form.client_id} onChange={set('client_id')} placeholder={editing ? initial.client_id_hint : '3MVG9…'} autoComplete="off" spellCheck={false} />
+        </label>
+        <label className="field span-2">
+          Consumer secret (Client secret)
+          <span className="input-wrap">
+            <input
+              className="input mono"
+              type={showSecret ? 'text' : 'password'}
+              required={!editing}
+              value={form.client_secret}
+              onChange={set('client_secret')}
+              placeholder={editing ? 'Leave blank to keep the saved secret' : ''}
+              autoComplete="new-password"
+              spellCheck={false}
+            />
+            <button type="button" className="btn ghost sm icon" onClick={() => setShowSecret(v => !v)} aria-label={showSecret ? 'Hide secret' : 'Show secret'}>
+              {showSecret ? <EyeOff size={14} /> : <Eye size={14} />}
+            </button>
+          </span>
+          <span className="hint">Stored encrypted on the server and never shown again.</span>
+        </label>
+        <label className="checkline span-2">
+          <input type="checkbox" checked={form.is_default} onChange={set('is_default')} />
+          Use this org by default for new runs
+        </label>
+      </form>
+      <CheckResult result={check} />
+      {error && <Alert tone="danger">{error}</Alert>}
+    </Modal>
+  )
+}
+
+function AdminSignIn() {
+  const { refreshSession, notify } = usePortal()
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(e) {
+    e.preventDefault()
+    setBusy(true); setError('')
+    try {
+      const s = await api.login(password)
+      if (!s.is_admin) { setError('That password does not give admin access.'); return }
+      await refreshSession()
+      notify({ tone: 'success', title: 'Signed in as admin', duration: 3000 })
+    } catch (err) {
+      setError(err.status === 401 ? 'Incorrect admin password.' : err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form className="admin-signin" onSubmit={submit}>
+      <div>
+        <strong>Sign in as admin to add or change orgs and tests.</strong>
+        <div className="muted" style={{ fontSize: 12.5 }}>Anyone can run tests; only admins can change setup.</div>
+      </div>
+      <input className="input" type="password" placeholder="Admin password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" aria-label="Admin password" />
+      <button className="btn primary" disabled={busy || !password}>{busy ? <Loader size={14} className="spin" /> : <LogIn size={14} />} Sign in</button>
+      {error && <span className="cell-fail" style={{ fontSize: 13, flexBasis: '100%' }}>{error}</span>}
+    </form>
+  )
+}
+
+function ConnectionRow({ c, isAdmin, onEdit, onChanged }) {
+  const { notify } = usePortal()
+  const [busy, setBusy] = useState('')
+  const [result, setResult] = useState(null)
+
+  async function act(kind, fn, success) {
+    setBusy(kind)
+    try {
+      const r = await fn()
+      if (kind === 'check') setResult(r)
+      if (success) notify({ tone: 'success', title: success, duration: 3000 })
+      onChanged()
+    } catch (e) {
+      notify({ tone: 'error', title: 'Action failed', text: e.message })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const status = result || (c.last_check_at ? { ok: c.last_check_ok, message: c.last_check_message } : null)
+
+  return (
+    <div className="conn-row">
+      <div className="conn-main">
+        <div className="conn-title">
+          <span>{c.name}</span>
+          {c.is_default && <span className="tag">Default</span>}
+          {c.environment && <span className="tag">{c.environment.toUpperCase()}</span>}
+          {c.source === 'env' && <span className="tag">from server env</span>}
+        </div>
+        <div className="conn-meta mono">{c.login_host || '—'} · {c.api_version || '—'} · key {c.client_id_hint || '—'}</div>
+        {status && (
+          <div className={`conn-status ${status.ok ? 'ok' : 'bad'}`}>
+            <span className={`dot ${status.ok ? 'ok' : 'bad'}`} aria-hidden="true" />
+            {status.message}{!result && c.last_check_at ? ` · ${relativeTime(c.last_check_at)}` : ''}
+          </div>
+        )}
+      </div>
+      <div className="conn-actions">
+        <button className="btn sm" onClick={() => act('check', () => api.checkConnection(c.id))} disabled={!!busy}>
+          {busy === 'check' ? <Loader size={13} className="spin" /> : <Plug size={13} />} Test
+        </button>
+        {isAdmin && c.editable && (
+          <>
+            {!c.is_default && (
+              <button className="btn sm ghost" onClick={() => act('default', () => api.defaultConnection(c.id), `${c.name} is now the default`)} disabled={!!busy} title="Make default">
+                <Star size={13} /> Default
+              </button>
+            )}
+            <button className="btn sm ghost icon" onClick={() => onEdit(c)} aria-label={`Edit ${c.name}`} title="Edit"><Pencil size={13} /></button>
+            <button
+              className="btn sm ghost icon"
+              onClick={() => { if (window.confirm(`Delete the connection "${c.name}"? Runs that used it keep their history.`)) act('delete', () => api.deleteConnection(c.id), 'Connection deleted') }}
+              disabled={!!busy}
+              aria-label={`Delete ${c.name}`}
+              title="Delete"
+            >
+              <Trash2 size={13} />
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export default function Settings() {
+  const { session, refreshHealth } = usePortal()
   const config = useData(Q.config())
+  const conns = useData(Q.connections())
+  const [editing, setEditing] = useState(null) // null | 'new' | connection
   const c = config.data
+  const isAdmin = !!session?.is_admin
+  const list = conns.data?.connections || []
+
+  function refresh() {
+    fetchQuery(...Q.connections())
+    fetchQuery(...Q.config())
+    refreshHealth()
+  }
 
   return (
     <>
       <div className="page-head">
         <div>
           <div className="eyebrow">CONFIGURATION</div>
-          <h1>Environment</h1>
-          <p>Connection and runtime details for this portal. Secrets are never shown.</p>
+          <h1>Settings</h1>
+          <p>Salesforce orgs the tests run against, plus server status. Secrets are encrypted and never shown.</p>
         </div>
+        {isAdmin && (
+          <div className="actions">
+            <button className="btn primary" onClick={() => setEditing('new')} disabled={conns.data?.database_enabled === false}>
+              <Plus size={14} /> Add org
+            </button>
+          </div>
+        )}
       </div>
+
+      {session && !session.admin_enabled && (
+        <Alert tone="warning" icon={ShieldAlert}>
+          <strong>Admin access is not set up,</strong> so orgs and tests can’t be managed here yet. Run{' '}
+          <code>scripts\set-admin-password.ps1</code> once (it sets <code>ADMIN_PASSWORD</code> and <code>SETTINGS_KEY</code> on Vercel and redeploys).
+        </Alert>
+      )}
+
+      <Card
+        className="mb"
+        title={<Title icon={Cloud}>Salesforce orgs</Title>}
+        sub="Each run uses the org picked in the run dialog, or the default."
+        ruled
+        flush
+      >
+        {session?.admin_enabled && !isAdmin && <AdminSignIn />}
+        {conns.loading ? <SkeletonRows rows={3} />
+          : conns.error ? <div className="card-body"><Alert tone="danger">{conns.error.message}</Alert></div>
+          : !list.length ? (
+            <EmptyState
+              icon={Cloud}
+              title="No Salesforce org connected"
+              action={isAdmin && <button className="btn primary" onClick={() => setEditing('new')}><Plus size={14} /> Add org</button>}
+            >
+              Add an org with its My Domain URL and Connected App credentials. Until then, tests that call Salesforce report an error.
+            </EmptyState>
+          ) : (
+            <div className="row-list">
+              {list.map(item => (
+                <ConnectionRow key={item.id} c={item} isAdmin={isAdmin} onEdit={setEditing} onChanged={refresh} />
+              ))}
+            </div>
+          )}
+      </Card>
+
+      <details className="card help mb">
+        <summary>How to get these values from Salesforce</summary>
+        <ol>
+          <li>In Salesforce <strong>Setup</strong>, search <strong>App Manager</strong> → <strong>New Connected App</strong> (or an External Client App).</li>
+          <li>Enable <strong>OAuth Settings</strong>, add any callback URL (e.g. <code>https://localhost</code>) and the scope <strong>Manage user data via APIs (api)</strong>.</li>
+          <li>Tick <strong>Enable Client Credentials Flow</strong> and save.</li>
+          <li><strong>Manage → Edit Policies</strong>: under Client Credentials Flow, set <strong>Run As</strong> to an API user with access to the objects you test.</li>
+          <li><strong>Manage Consumer Details</strong>: copy the <strong>Consumer Key</strong> (Client ID) and <strong>Consumer Secret</strong>.</li>
+          <li><strong>Setup → My Domain</strong>: copy the URL ending in <code>.my.salesforce.com</code>.</li>
+          <li>Paste them into <em>Add org</em> here and press <strong>Test connection</strong>.</li>
+        </ol>
+      </details>
 
       {config.error && <Alert tone="danger">Could not load configuration: {config.error.message}</Alert>}
 
-      {config.loading ? <Card><SkeletonRows rows={8} /></Card> : c && (
-        <>
-          {!c.salesforce.configured && (
-            <Alert tone="warning" icon={TriangleAlert}>
-              <strong>Salesforce credentials are missing.</strong> Fill in <code>SF_CLIENT_ID</code>,{' '}
-              <code>SF_CLIENT_SECRET</code>, <code>SF_LOGIN_URL</code> and <code>SF_API_VERSION</code> in your
-              local <code>.env</code>, then run <code>scripts\push-env-to-vercel.ps1</code> to copy them to Vercel and redeploy.
-            </Alert>
-          )}
+      {config.loading ? <Card><SkeletonRows rows={6} /></Card> : c && (
+        <div className="grid halves">
+          <Card title={<Title icon={KeyRound}>Access</Title>} ruled flush>
+            <dl className="kv">
+              <dt>Portal sign-in</dt>
+              <dd>
+                {c.auth_enabled
+                  ? <span className="badge passed"><ShieldCheck size={13} aria-hidden="true" />Password protected</span>
+                  : <span className="badge skipped"><ShieldAlert size={13} aria-hidden="true" />Open to anyone with the link</span>}
+              </dd>
+              <dt>Admin</dt>
+              <dd>
+                {!c.admin_enabled ? <Check ok={false} badText="Not set up" warn />
+                  : isAdmin ? <Check ok okText="You are signed in as admin" />
+                  : <span className="badge">Enabled</span>}
+              </dd>
+              <dt>Secret encryption</dt>
+              <dd>
+                {c.settings_key
+                  ? <Check ok okText="Dedicated key (SETTINGS_KEY)" />
+                  : <Check ok={false} badText="Fallback key — set SETTINGS_KEY" warn />}
+              </dd>
+              <dt>Roles</dt>
+              <dd style={{ display: 'block', fontWeight: 400, color: 'var(--ink-2)' }}>
+                <code>PORTAL_PASSWORD</code> (optional) makes everyone sign in to view and run.{' '}
+                <code>ADMIN_PASSWORD</code> lets admins manage orgs and write tests.
+              </dd>
+            </dl>
+          </Card>
 
-          <div className="grid halves">
-            <Card title={<Title icon={Cloud}>Salesforce</Title>} ruled flush>
-              <dl className="kv">
-                <dt>Status</dt>
-                <dd><Check ok={c.salesforce.configured} okText="Configured" badText="Not configured" warn /></dd>
-                <dt>Org host</dt><dd className="mono">{c.salesforce.login_host || '—'}</dd>
-                <dt>Org type</dt><dd>{c.salesforce.org_type}</dd>
-                <dt>API version</dt><dd className="mono">{c.salesforce.api_version}</dd>
-                <dt>Request timeout</dt><dd>{c.salesforce.timeout_s} s</dd>
-                <dt>Auth flow</dt><dd>OAuth 2.0 Client Credentials</dd>
-              </dl>
-            </Card>
+          <Card title={<Title icon={Database}>Database</Title>} ruled flush>
+            <dl className="kv">
+              <dt>Status</dt>
+              <dd>
+                <Check
+                  ok={c.database.status === 'connected'}
+                  okText="Connected"
+                  badText={c.database.status === 'not_configured' ? 'Not configured' : 'Error'}
+                  warn={c.database.status === 'not_configured'}
+                />
+              </dd>
+              <dt>Provider</dt><dd>{c.database.provider || '—'}</dd>
+              <dt>Stores</dt><dd>Runs, results, tracebacks, orgs (encrypted secrets), browser-written tests</dd>
+            </dl>
+          </Card>
 
-            <Card title={<Title icon={Database}>Database</Title>} ruled flush>
-              <dl className="kv">
-                <dt>Status</dt>
-                <dd>
-                  <Check
-                    ok={c.database.status === 'connected'}
-                    okText="Connected"
-                    badText={c.database.status === 'not_configured' ? 'Not configured' : 'Error'}
-                    warn={c.database.status === 'not_configured'}
-                  />
-                </dd>
-                <dt>Provider</dt><dd>{c.database.provider || '—'}</dd>
-                <dt>Stores</dt><dd>Runs, per-test results, tracebacks, console output</dd>
-              </dl>
-            </Card>
+          <Card title={<Title icon={Server}>Runtime</Title>} ruled flush>
+            <dl className="kv">
+              <dt>Platform</dt><dd>{c.runtime.platform}{c.runtime.region ? ` · ${c.runtime.region}` : ''}</dd>
+              <dt>Python</dt><dd className="mono">{c.runtime.python}</dd>
+              <dt>Run time limit</dt><dd>{c.runtime.run_timeout_s} s per run</dd>
+              <dt>Portal version</dt><dd className="mono">v{c.app_version}</dd>
+              <dt>API docs</dt><dd><a className="link" href="/api/docs" target="_blank" rel="noreferrer">/api/docs</a></dd>
+            </dl>
+          </Card>
 
-            <Card title={<Title icon={Server}>Runtime</Title>} ruled flush>
-              <dl className="kv">
-                <dt>Platform</dt><dd>{c.runtime.platform}{c.runtime.region ? ` · ${c.runtime.region}` : ''}</dd>
-                <dt>Python</dt><dd className="mono">{c.runtime.python}</dd>
-                <dt>Run time limit</dt><dd>{c.runtime.run_timeout_s} s per run</dd>
-                <dt>Environment label</dt><dd style={{ textTransform: 'uppercase' }}>{c.environment}</dd>
-                <dt>Portal version</dt><dd className="mono">v{c.app_version}</dd>
-                <dt>API docs</dt><dd><a className="link" href="/api/docs" target="_blank" rel="noreferrer">/api/docs</a></dd>
-              </dl>
-            </Card>
+          <Card title={<Title icon={Cloud}>Server environment org</Title>} ruled flush>
+            <dl className="kv">
+              <dt>SF_* variables</dt>
+              <dd><Check ok={list.some(x => x.source === 'env')} okText="Set" badText="Not set (optional)" warn /></dd>
+              <dt>Used when</dt>
+              <dd style={{ display: 'block', fontWeight: 400, color: 'var(--ink-2)' }}>
+                No org is saved here. Orgs added on this page take priority.
+              </dd>
+            </dl>
+          </Card>
+        </div>
+      )}
 
-            <Card title={<Title icon={KeyRound}>Access</Title>} ruled flush>
-              <dl className="kv">
-                <dt>Portal sign-in</dt>
-                <dd>
-                  {c.auth_enabled
-                    ? <span className="badge passed"><ShieldCheck size={13} aria-hidden="true" />Password protected</span>
-                    : <span className="badge skipped"><ShieldAlert size={13} aria-hidden="true" />Open to anyone with the link</span>}
-                </dd>
-                <dt>How to enable</dt>
-                <dd style={{ display: 'block', fontWeight: 400, color: 'var(--ink-2)' }}>
-                  Set a <code>PORTAL_PASSWORD</code> environment variable on Vercel and redeploy. Everyone then signs
-                  in with that password; sessions last 12 hours.
-                </dd>
-              </dl>
-            </Card>
-          </div>
-        </>
+      {editing && (
+        <ConnectionForm
+          initial={editing === 'new' ? null : editing}
+          onClose={() => setEditing(null)}
+          onSaved={refresh}
+        />
       )}
     </>
   )

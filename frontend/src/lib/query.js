@@ -52,6 +52,8 @@ export const Q = {
   runs: params => [`runs:${JSON.stringify(params)}`, () => api.runs(params)],
   run: id => [`run:${id}`, () => api.run(id)],
   config: () => ['config', () => api.config()],
+  connections: () => ['connections', () => api.connections()],
+  customTest: id => [`custom-test:${id}`, () => api.customTest(id)],
 }
 
 /**

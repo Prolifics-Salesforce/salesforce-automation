@@ -1,8 +1,12 @@
-"""Optional portal login.
+"""Portal sign-in with two roles.
 
-Disabled unless PORTAL_PASSWORD is set. When enabled, POST /api/auth/login
-with the password sets a signed, HttpOnly session cookie that every
-protected endpoint requires.
+- PORTAL_PASSWORD (optional): when set, everyone must sign in to view the
+  portal or run tests ("member"). When unset, the portal is open.
+- ADMIN_PASSWORD: signing in with it gives the "admin" role, required to
+  manage Salesforce connections and browser-written tests. When unset,
+  nothing can be managed from the browser.
+
+A signed, HttpOnly cookie carries the role and its expiry.
 """
 
 import base64
@@ -16,14 +20,22 @@ from fastapi import HTTPException, Request
 
 COOKIE_NAME = "portal_session"
 SESSION_SECONDS = 12 * 60 * 60
+ROLES = ("member", "admin")
 
 
 def is_enabled():
+    """Is sign-in required to use the portal at all?"""
     return bool(os.getenv("PORTAL_PASSWORD"))
 
 
+def admin_enabled():
+    return bool(os.getenv("ADMIN_PASSWORD"))
+
+
 def _key():
-    secret = os.getenv("PORTAL_SECRET") or os.getenv("PORTAL_PASSWORD", "")
+    secret = os.getenv("PORTAL_SECRET") or (
+        os.getenv("PORTAL_PASSWORD", "") + "|" + os.getenv("ADMIN_PASSWORD", "")
+    )
     return hashlib.sha256(f"sf-testhub::{secret}".encode()).digest()
 
 
@@ -31,37 +43,68 @@ def _sign(payload):
     return hmac.new(_key(), payload.encode(), hashlib.sha256).hexdigest()
 
 
-def create_token():
-    expires = str(int(time.time()) + SESSION_SECONDS)
-    payload = base64.urlsafe_b64encode(expires.encode()).decode()
+def create_token(role="member"):
+    expires = int(time.time()) + SESSION_SECONDS
+    payload = base64.urlsafe_b64encode(f"{expires}:{role}".encode()).decode()
     return f"{payload}.{_sign(payload)}"
 
 
-def verify_token(token):
+def token_role(token):
+    """Role from a valid, unexpired token, else None."""
     if not token or "." not in token:
-        return False
+        return None
     payload, signature = token.rsplit(".", 1)
     if not hmac.compare_digest(_sign(payload), signature):
-        return False
+        return None
     try:
-        expires = int(base64.urlsafe_b64decode(payload.encode()).decode())
+        expires, _, role = base64.urlsafe_b64decode(payload.encode()).decode().partition(":")
+        expires = int(expires)
     except (ValueError, UnicodeDecodeError):
-        return False
-    return expires > time.time()
+        return None
+    if expires <= time.time() or role not in ROLES:
+        return None
+    return role
 
 
-def check_password(password):
-    expected = os.getenv("PORTAL_PASSWORD", "")
+def _matches(password, env_name):
+    expected = os.getenv(env_name, "")
     return bool(expected) and hmac.compare_digest(
         (password or "").encode(), expected.encode()
     )
 
 
+def role_for_password(password):
+    if _matches(password, "ADMIN_PASSWORD"):
+        return "admin"
+    if _matches(password, "PORTAL_PASSWORD"):
+        return "member"
+    return None
+
+
+def request_role(request: Request):
+    return token_role(request.cookies.get(COOKIE_NAME))
+
+
 def is_authenticated(request: Request):
-    return not is_enabled() or verify_token(request.cookies.get(COOKIE_NAME))
+    return not is_enabled() or request_role(request) is not None
+
+
+def is_admin(request: Request):
+    return admin_enabled() and request_role(request) == "admin"
 
 
 def require_auth(request: Request):
-    """FastAPI dependency for protected endpoints."""
+    """FastAPI dependency: portal access."""
     if not is_authenticated(request):
         raise HTTPException(status_code=401, detail="Sign in required")
+
+
+def require_admin(request: Request):
+    """FastAPI dependency: managing connections and tests."""
+    if not admin_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Admin access is not set up. Set ADMIN_PASSWORD on the server.",
+        )
+    if request_role(request) != "admin":
+        raise HTTPException(status_code=403, detail="Admin sign-in required")

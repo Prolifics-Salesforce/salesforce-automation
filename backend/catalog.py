@@ -19,7 +19,13 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TESTS_DIR = PROJECT_ROOT / "tests"
 
 CACHE_TTL_SECONDS = 300
-_cache = {"at": 0.0, "data": None}
+_cache = {"at": 0.0, "data": None, "key": None}
+
+# Never hand server secrets to test code (browser-written tests run here).
+_SECRET_ENV = re.compile(
+    r"^(DATABASE_URL|POSTGRES_.*|PG[A-Z]*|NEON_.*|PORTAL_.*|ADMIN_PASSWORD|"
+    r"SETTINGS_KEY|VERCEL_OIDC_TOKEN|SF_.*)$"
+)
 
 MODULE_LABELS = {
     "lead": "Lead Management",
@@ -33,8 +39,9 @@ MODULE_LABELS = {
 
 
 def child_env(extra=None):
-    """Environment for pytest subprocesses."""
-    env = os.environ.copy()
+    """Environment for pytest subprocesses (server secrets removed; the
+    Salesforce credentials of the chosen connection come in via `extra`)."""
+    env = {k: v for k, v in os.environ.items() if not _SECRET_ENV.match(k)}
     # Same import paths as this process (on Vercel, packages live outside
     # the default path); no bytecode writes on a read-only filesystem.
     env["PYTHONPATH"] = os.pathsep.join(
@@ -50,11 +57,11 @@ def module_label(key):
     return MODULE_LABELS.get(key, key.replace("_", " ").title())
 
 
-def _module_folders():
+def _module_folders(tests_dir=TESTS_DIR):
     """Test folders (tests/api/<x>, tests/<x>) even when they hold no tests."""
     names = []
-    api_dir = TESTS_DIR / "api"
-    for base in (api_dir, TESTS_DIR):
+    api_dir = tests_dir / "api"
+    for base in (api_dir, tests_dir):
         if not base.is_dir():
             continue
         for d in sorted(base.iterdir()):
@@ -87,10 +94,14 @@ def available_markers():
 
 
 def collect(force=False):
+    from backend import custom_tests
+
+    root, custom_files = custom_tests.workspace()
     now = time.monotonic()
     if (
         not force
         and _cache["data"] is not None
+        and _cache["key"] == str(root)
         and now - _cache["at"] < CACHE_TTL_SECONDS
     ):
         return _cache["data"]
@@ -104,13 +115,16 @@ def collect(force=False):
                 "-p", "no:cacheprovider",
                 "-p", "backend.pytest_portal_plugin",
             ],
-            cwd=PROJECT_ROOT,
+            cwd=root,
             capture_output=True,
             text=True,
             timeout=120,
             env=child_env({"PORTAL_COLLECT_OUT": str(out)}),
         )
         tests = json.loads(out.read_text("utf-8")) if out.exists() else []
+
+    for t in tests:
+        t["custom_id"] = custom_files.get(t["file"])
 
     collection_error = None
     if proc.returncode not in (0, 5):
@@ -121,7 +135,7 @@ def collect(force=False):
     for t in tests:
         counts[t["module"]] = counts.get(t["module"], 0) + 1
 
-    module_keys = _module_folders()
+    module_keys = _module_folders(Path(root) / "tests")
     for key in counts:
         if key not in module_keys:
             module_keys.append(key)
@@ -140,7 +154,7 @@ def collect(force=False):
         "collection_error": collection_error,
     }
 
-    _cache.update(at=now, data=data)
+    _cache.update(at=now, data=data, key=str(root))
     return data
 
 

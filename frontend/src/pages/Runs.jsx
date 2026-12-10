@@ -107,7 +107,7 @@ export default function Runs() {
                       <td><StatusBadge status={r.status} /></td>
                       <td>
                         <div style={{ fontWeight: 500 }}>{r.scope_label || 'Full suite'}</div>
-                        <div className="muted" style={{ fontSize: 12 }}>{r.trigger || '—'}{r.environment ? ` · ${r.environment.toUpperCase()}` : ''}</div>
+                        <div className="muted" style={{ fontSize: 12 }}>{r.connection_name || r.trigger || '—'}{r.environment ? ` · ${r.environment.toUpperCase()}` : ''}</div>
                       </td>
                       <td className="nowrap" title={formatDateTime(r.started_at)}>
                         {relativeTime(r.started_at)}

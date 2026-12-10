@@ -119,6 +119,36 @@ ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS scope_label TEXT;
 ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS selection   JSONB;
 ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS trigger     TEXT;
 ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS environment TEXT;
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS connection_id   INTEGER;
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS connection_name TEXT;
+
+CREATE TABLE IF NOT EXISTS sf_connections (
+    id                 SERIAL PRIMARY KEY,
+    name               TEXT NOT NULL UNIQUE,
+    login_url          TEXT NOT NULL,
+    api_version        TEXT NOT NULL,
+    client_id          TEXT NOT NULL,
+    client_secret_enc  TEXT NOT NULL,
+    environment        TEXT,
+    is_default         BOOLEAN NOT NULL DEFAULT FALSE,
+    org_name           TEXT,
+    last_check_at      TIMESTAMPTZ,
+    last_check_ok      BOOLEAN,
+    last_check_message TEXT,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS custom_tests (
+    id          SERIAL PRIMARY KEY,
+    module      TEXT NOT NULL,
+    filename    TEXT NOT NULL,
+    description TEXT,
+    content     TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (module, filename)
+);
 
 CREATE TABLE IF NOT EXISTS test_results (
     id          SERIAL PRIMARY KEY,
@@ -194,7 +224,7 @@ class RunInProgress(Exception):
         self.run_id = run_id
 
 
-def start_run(scope_label, selection, trigger, environment):
+def start_run(scope_label, selection, trigger, environment, connection=None):
     """Insert a 'running' row; refuses when another run is active."""
     ensure_schema()
     with _connect() as conn:
@@ -208,11 +238,15 @@ def start_run(scope_label, selection, trigger, environment):
             raise RunInProgress(active["id"])
         row = conn.execute(
             """
-            INSERT INTO test_runs (status, scope_label, selection, trigger, environment)
-            VALUES ('running', %s, %s, %s, %s)
+            INSERT INTO test_runs (status, scope_label, selection, trigger,
+                                   environment, connection_id, connection_name)
+            VALUES ('running', %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
-            (scope_label, json.dumps(selection), trigger, environment),
+            (
+                scope_label, json.dumps(selection), trigger, environment,
+                (connection or {}).get("db_id"), (connection or {}).get("name"),
+            ),
         ).fetchone()
         return row["id"]
 
@@ -274,7 +308,7 @@ def fail_run(run_id, message):
 RUN_COLUMNS = """
     id, started_at, finished_at, duration_ms, status, return_code,
     total, passed, failed, skipped, errors_count, scope_label, trigger,
-    environment
+    environment, connection_id, connection_name
 """
 
 RUN_STATUSES = {"running", "passed", "failed", "error", "timeout",

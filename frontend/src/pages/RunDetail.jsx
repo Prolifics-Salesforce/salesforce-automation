@@ -82,11 +82,11 @@ export default function RunDetail() {
   function rerun() {
     const sel = r.selection || {}
     if (sel.nodeids?.length) {
-      openRunDialog({ mode: 'tests', nodeids: sel.nodeids, marker: sel.marker || '', label: r.scope_label })
+      openRunDialog({ mode: 'tests', nodeids: sel.nodeids, marker: sel.marker || '', label: r.scope_label, connectionId: sel.connection_id })
     } else if (sel.modules?.length) {
-      openRunDialog({ mode: 'modules', modules: sel.modules, marker: sel.marker || '' })
+      openRunDialog({ mode: 'modules', modules: sel.modules, marker: sel.marker || '', connectionId: sel.connection_id })
     } else {
-      openRunDialog({ mode: 'all', marker: sel.marker || '' })
+      openRunDialog({ mode: 'all', marker: sel.marker || '', connectionId: sel.connection_id })
     }
   }
 
@@ -145,7 +145,7 @@ export default function RunDetail() {
             <h1>Run #{r.id}</h1>
             <StatusBadge status={r.status} size="lg" />
           </div>
-          <p>{r.scope_label || 'Full suite'} · started {formatDateTime(r.started_at)}</p>
+          <p>{r.scope_label || 'Full suite'}{r.connection_name ? ` · org: ${r.connection_name}` : ''} · started {formatDateTime(r.started_at)}</p>
         </div>
         <div className="actions">
           <button className="btn icon" disabled={!prevId} onClick={() => navigate(`/runs/${prevId}`)} aria-label="Previous run" title="Previous run (←)">
@@ -158,7 +158,7 @@ export default function RunDetail() {
             <button
               className="btn"
               disabled={!!activeRun}
-              onClick={() => openRunDialog({ mode: 'tests', nodeids: failedIds, label: `Re-run ${plural(failedIds.length, 'failed test')} of #${r.id}` })}
+              onClick={() => openRunDialog({ mode: 'tests', nodeids: failedIds, label: `Re-run ${plural(failedIds.length, 'failed test')} of #${r.id}`, connectionId: r.selection?.connection_id })}
             >
               <RotateCcw size={14} /> Re-run failed
             </button>
@@ -185,7 +185,7 @@ export default function RunDetail() {
         <dl className="meta-list" style={{ borderTop: '1px solid var(--line)' }}>
           <div><dt>Duration</dt><dd>{isRunning ? '…' : formatDuration(r.duration_ms)}</dd></div>
           <div><dt>Finished</dt><dd>{formatDateTime(r.finished_at)}</dd></div>
-          <div><dt>Environment</dt><dd style={{ textTransform: 'uppercase' }}>{r.environment || '—'}</dd></div>
+          <div><dt>Org · environment</dt><dd>{r.connection_name || 'Default'} · <span style={{ textTransform: 'uppercase' }}>{r.environment || '—'}</span></dd></div>
           <div><dt>Trigger · exit code</dt><dd>{r.trigger || 'Portal'} · <span className="mono">{r.return_code ?? '—'}</span></dd></div>
         </dl>
       </Card>

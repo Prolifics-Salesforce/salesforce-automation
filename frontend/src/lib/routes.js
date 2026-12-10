@@ -9,6 +9,7 @@ const loaders = {
   runDetail: () => import('../pages/RunDetail'),
   tests: () => import('../pages/Tests'),
   settings: () => import('../pages/Settings'),
+  testEditor: () => import('../pages/TestEditor'),
 }
 
 export const Pages = {
@@ -17,6 +18,7 @@ export const Pages = {
   RunDetail: lazy(loaders.runDetail),
   Tests: lazy(loaders.tests),
   Settings: lazy(loaders.settings),
+  TestEditor: lazy(loaders.testEditor),
 }
 
 export const RUNS_PAGE_SIZE = 20
@@ -53,6 +55,7 @@ export function prefetchRoute(href) {
     case '/settings':
       loaders.settings()
       prefetchQuery(Q.config(), 60000)
+      prefetchQuery(Q.connections())
       break
     default:
   }

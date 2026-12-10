@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { FlaskConical, Play, RefreshCw, Search, SearchX, TriangleAlert } from 'lucide-react'
+import { FilePlus, FlaskConical, Pencil, Play, RefreshCw, Search, SearchX, TriangleAlert } from 'lucide-react'
 import { useData, usePortal } from '../context/PortalContext'
 import { api } from '../lib/api'
 import { Q } from '../lib/query'
@@ -28,7 +28,8 @@ function matchesStatus(t, status) {
 }
 
 export default function Tests() {
-  const { openRunDialog, activeRun, health, notify } = usePortal()
+  const { openRunDialog, activeRun, health, notify, session } = usePortal()
+  const isAdmin = !!session?.is_admin
   const [params, setParams] = useSearchParams()
   const catalog = useData(Q.tests())
   const [selected, setSelected] = useState(() => new Set())
@@ -109,6 +110,9 @@ export default function Tests() {
           <p>Discovered from the repository by pytest collection, with each test’s recent history.</p>
         </div>
         <div className="actions">
+          {isAdmin && (
+            <Link className="btn" to="/tests/new"><FilePlus size={14} /> New test</Link>
+          )}
           <button className="btn" onClick={rescan} disabled={rescanning || catalog.loading}>
             <RefreshCw size={14} className={rescanning ? 'spin' : undefined} /> Rescan
           </button>
@@ -152,7 +156,7 @@ export default function Tests() {
         {catalog.loading ? <SkeletonRows rows={6} />
           : !tests.length ? (
             <EmptyState icon={FlaskConical} title="No tests found">
-              Add test files named <code>test_*.py</code> under <code>tests/</code>, then rescan.
+              Add test files named <code>test_*.py</code> under <code>tests/</code>{isAdmin ? <>, or <Link className="link" to="/tests/new">write one here</Link></> : ''}.
             </EmptyState>
           ) : !visible.length ? (
             <EmptyState icon={SearchX} title="No tests match these filters" />
@@ -190,6 +194,7 @@ export default function Tests() {
                           <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                             {t.markers.length ? t.markers.map(m => <span key={m} className="tag">@{m}</span>) : <span className="muted">—</span>}
                             {t.flaky && <span className="tag flaky">Flaky</span>}
+                            {t.custom_id && <span className="tag custom">Written in portal</span>}
                           </div>
                         </td>
                         <td>
@@ -204,7 +209,12 @@ export default function Tests() {
                         <td><HistoryDots history={t.history} /></td>
                         <td className="num">{formatPct(t.pass_rate)}</td>
                         <td className="num">{formatSeconds(t.avg_duration_s)}</td>
-                        <td className="num">
+                        <td className="num nowrap">
+                          {isAdmin && t.custom_id && (
+                            <Link className="btn sm ghost icon" to={`/tests/edit/${t.custom_id}`} aria-label={`Edit ${t.name}`} title="Edit test file" style={{ marginRight: 4 }}>
+                              <Pencil size={12} />
+                            </Link>
+                          )}
                           <button
                             className="btn sm"
                             disabled={!canRun}

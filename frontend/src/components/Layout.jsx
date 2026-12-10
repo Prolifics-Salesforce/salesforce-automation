@@ -17,7 +17,7 @@ const NAV = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, title: 'Overview' },
   { to: '/runs', label: 'Runs', icon: History, title: 'Test runs' },
   { to: '/tests', label: 'Tests', icon: FlaskConical, title: 'Test cases' },
-  { to: '/settings', label: 'Environment', icon: Server, title: 'Environment' },
+  { to: '/settings', label: 'Settings', icon: Server, title: 'Settings' },
 ]
 
 const GO_KEYS = { d: '/', r: '/runs', t: '/tests', e: '/settings' }
@@ -74,7 +74,7 @@ function SystemStatus({ health, healthLoaded }) {
             </div>
           ))}
           <div className="sys-foot">
-            API {health ? `v${health.version}` : '—'} · <Link className="link" to="/settings" onClick={() => setOpen(false)}>Environment details</Link>
+            API {health ? `v${health.version}` : '—'} · <Link className="link" to="/settings" onClick={() => setOpen(false)}>Settings</Link>
           </div>
         </div>
       )}
@@ -129,7 +129,7 @@ export default function Layout() {
 
   async function logout() {
     await api.logout().catch(() => {})
-    setSession({ auth_enabled: true, authenticated: false })
+    setSession(s => ({ ...s, authenticated: !s?.auth_enabled, is_admin: false, role: null }))
     notify({ tone: 'info', title: 'Signed out' })
   }
 
@@ -181,8 +181,8 @@ export default function Layout() {
             >
               {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
             </button>
-            {session?.auth_enabled && (
-              <button className="btn ghost icon" onClick={logout} aria-label="Sign out" title="Sign out">
+            {(session?.auth_enabled || session?.is_admin) && (
+              <button className="btn ghost icon" onClick={logout} aria-label="Sign out" title={session?.is_admin ? 'Sign out (admin)' : 'Sign out'}>
                 <LogOut size={16} />
               </button>
             )}

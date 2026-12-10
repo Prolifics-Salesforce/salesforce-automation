@@ -63,4 +63,19 @@ export const api = {
   run: id => request(`/runs/${id}`),
   createRun: selection => request('/runs', { method: 'POST', body: selection }),
   junitUrl: id => `${BASE}/runs/${id}/junit.xml`,
+
+  connections: () => request('/connections'),
+  createConnection: body => request('/connections', { method: 'POST', body }),
+  updateConnection: (id, body) => request(`/connections/${id}`, { method: 'PUT', body }),
+  deleteConnection: id => request(`/connections/${id}`, { method: 'DELETE' }),
+  defaultConnection: id => request(`/connections/${id}/default`, { method: 'POST' }),
+  checkConnection: id => request(`/connections/${id}/check`, { method: 'POST' }),
+  checkDraft: (body, id) => request(`/connections/check${id ? `?id=${id}` : ''}`, { method: 'POST', body }),
+
+  customTests: () => request('/custom-tests'),
+  customTest: id => request(`/custom-tests/${id}`),
+  analyseTest: content => request('/custom-tests/analyse', { method: 'POST', body: { content } }),
+  createTest: body => request('/custom-tests', { method: 'POST', body }),
+  updateTest: (id, body) => request(`/custom-tests/${id}`, { method: 'PUT', body }),
+  deleteTest: id => request(`/custom-tests/${id}`, { method: 'DELETE' }),
 }
