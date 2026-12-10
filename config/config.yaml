@@ -1,0 +1,13 @@
+# Non-sensitive framework configuration
+
+application:
+  name: Salesforce Automation Framework
+
+salesforce:
+  api_version: vXX.X
+  timeout: 30
+  login_url: https://test.salesforce.com
+
+execution:
+  environment: qa
+  log_level: INFO

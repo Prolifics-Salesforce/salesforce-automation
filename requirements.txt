@@ -1,0 +1,8 @@
+pytest
+requests
+python-dotenv
+PyYAML
+jsonschema
+allure-pytest
+fastapi
+uvicorn
