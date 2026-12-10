@@ -30,8 +30,8 @@ export default function Login() {
     <div className="login-page">
       <div className="card login-card">
         <div className="brand">
-          <span className="brand-mark"><Check size={18} color="#FFFFFF" strokeWidth={3} aria-hidden="true" /></span>
-          <span>SF TestHub</span>
+          <span className="brand-mark"><Check size={15} strokeWidth={3} aria-hidden="true" /></span>
+          <span>TestHub <span className="brand-sub">/ Salesforce</span></span>
         </div>
         <h1>Sign in</h1>
         <p>Enter the portal password to continue.</p>
@@ -50,7 +50,7 @@ export default function Login() {
             />
           </label>
           <button className="btn primary" type="submit" disabled={busy || !password}>
-            {busy ? <Loader size={15} className="spin" /> : <LogIn size={15} />} Sign in
+            {busy ? <Loader size={15} className="spin" /> : <LogIn size={14} />} Sign in
           </button>
         </form>
       </div>

@@ -1,44 +1,84 @@
-import { useEffect, useState } from 'react'
-import { NavLink, Outlet, useLocation } from 'react-router'
+import { Suspense, useEffect, useRef, useState } from 'react'
+import { Link, Outlet, useLocation, useNavigate } from 'react-router'
 import {
-  Check, FlaskConical, History, LayoutDashboard, Loader, LogOut, Menu, Moon,
-  Play, Settings, Sun,
+  Check, FlaskConical, History, LayoutDashboard, Loader, LogOut, Moon, Play,
+  Search, Server, Sun,
 } from 'lucide-react'
 import { usePortal } from '../context/PortalContext'
 import { api } from '../lib/api'
+import { isTyping, useIndicator, useNow } from '../lib/hooks'
+import { prefetchRoute, warmAllRoutes } from '../lib/routes'
+import CommandPalette from './CommandPalette'
 import RunDialog from './RunDialog'
 import Toasts from './Toasts'
+import { SkeletonRows } from './ui'
 
 const NAV = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/runs', label: 'Test Runs', icon: History },
-  { to: '/tests', label: 'Test Cases', icon: FlaskConical },
-  { to: '/settings', label: 'Environment', icon: Settings },
+  { to: '/', label: 'Overview', icon: LayoutDashboard, title: 'Overview' },
+  { to: '/runs', label: 'Runs', icon: History, title: 'Test runs' },
+  { to: '/tests', label: 'Tests', icon: FlaskConical, title: 'Test cases' },
+  { to: '/settings', label: 'Environment', icon: Server, title: 'Environment' },
 ]
 
-const TITLES = {
-  '/': 'Dashboard',
-  '/runs': 'Test Runs',
-  '/tests': 'Test Cases',
-  '/settings': 'Environment',
+const GO_KEYS = { d: '/', r: '/runs', t: '/tests', e: '/settings' }
+
+function isActive(to, pathname) {
+  return to === '/' ? pathname === '/' : pathname === to || pathname.startsWith(`${to}/`)
 }
 
 function Elapsed({ since }) {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(t)
-  }, [])
+  const now = useNow()
   const s = Math.max(0, Math.floor((now - since) / 1000))
   return <span className="elapsed">{Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}</span>
 }
 
-function StatusChip({ label, state, text }) {
+function SystemStatus({ health, healthLoaded }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef(null)
+
+  useEffect(() => {
+    if (!open) return undefined
+    const onDown = e => { if (!ref.current?.contains(e.target)) setOpen(false) }
+    const onKey = e => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  const rows = [
+    ['API', !healthLoaded ? ['', 'Checking'] : health ? ['ok', 'Online'] : ['bad', 'Offline']],
+    ['Database', !health ? ['', '—'] : health.database === 'connected' ? ['ok', 'Connected']
+      : health.database === 'not_configured' ? ['warn', 'Not configured'] : ['bad', 'Error']],
+    ['Salesforce', !health ? ['', '—'] : health.salesforce_configured ? ['ok', 'Configured'] : ['warn', 'Not configured']],
+  ]
+  const states = rows.map(r => r[1][0])
+  const worst = states.includes('bad') ? 'bad' : states.includes('warn') ? 'warn' : states.every(s => s === 'ok') ? 'ok' : ''
+  const summary = { ok: 'All systems normal', warn: 'Setup needed', bad: 'Degraded', '': 'Checking' }[worst]
+
   return (
-    <span className="status-chip" title={`${label}: ${text}`}>
-      <span className={`dot ${state}`} aria-hidden="true" />
-      <span className="chip-label">{label}:</span> {text}
-    </span>
+    <div className="sys" ref={ref}>
+      <button className="sys-button" aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(o => !o)}>
+        <span className={`dot ${worst} ${worst === 'ok' ? 'live' : ''}`} aria-hidden="true" />
+        <span className="sys-text">{summary}</span>
+      </button>
+      {open && (
+        <div className="sys-pop" role="dialog" aria-label="System status">
+          {rows.map(([label, [state, text]]) => (
+            <div className="sys-row" key={label}>
+              <span className={`dot ${state}`} aria-hidden="true" />
+              <span className="label">{label}</span>
+              <span className="value">{text}</span>
+            </div>
+          ))}
+          <div className="sys-foot">
+            API {health ? `v${health.version}` : '—'} · <Link className="link" to="/settings" onClick={() => setOpen(false)}>Environment details</Link>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -47,22 +87,45 @@ export default function Layout() {
     health, healthLoaded, activeRun, openRunDialog, runDialog, theme, toggleTheme,
     session, setSession, notify,
   } = usePortal()
-  const [menuOpen, setMenuOpen] = useState(false)
   const location = useLocation()
+  const navigate = useNavigate()
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [navRef, pill] = useIndicator(location.pathname)
+  const pendingG = useRef(0)
 
-  const base = '/' + (location.pathname.split('/')[1] || '')
-  const title = TITLES[base] || 'SF TestHub'
+  const current = NAV.find(n => isActive(n.to, location.pathname))
 
   useEffect(() => {
-    document.title = `${title} · SF TestHub`
-  }, [title])
+    const name = location.pathname.startsWith('/runs/') ? 'Run detail' : current?.title || 'Not found'
+    document.title = `${name} · SF TestHub`
+  }, [current, location.pathname])
 
-  const apiState = !healthLoaded ? ['idle', 'Checking'] : health ? ['ok', 'Online'] : ['bad', 'Offline']
-  const dbState = !health ? ['idle', '—']
-    : health.database === 'connected' ? ['ok', 'Connected']
-    : health.database === 'not_configured' ? ['warn', 'Not set'] : ['bad', 'Error']
-  const sfState = !health ? ['idle', '—']
-    : health.salesforce_configured ? ['ok', 'Configured'] : ['warn', 'Not set']
+  useEffect(() => { warmAllRoutes() }, [])
+
+  useEffect(() => { window.scrollTo({ top: 0 }) }, [location.pathname])
+
+  // Global keyboard shortcuts.
+  useEffect(() => {
+    const onKey = e => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen(o => !o)
+        return
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey || isTyping(e) || paletteOpen || runDialog.open) return
+      const key = e.key.toLowerCase()
+      if (key === '/') { e.preventDefault(); setPaletteOpen(true); return }
+      if (Date.now() - pendingG.current < 1200 && GO_KEYS[key]) {
+        pendingG.current = 0
+        navigate(GO_KEYS[key])
+        return
+      }
+      if (key === 'g') { pendingG.current = Date.now(); return }
+      if (key === 'r' && !activeRun && health) { e.preventDefault(); openRunDialog() }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [paletteOpen, runDialog.open, activeRun, health, navigate, openRunDialog])
 
   async function logout() {
     await api.logout().catch(() => {})
@@ -71,85 +134,99 @@ export default function Layout() {
   }
 
   return (
-    <div className="app-shell">
+    <div className="app">
       <a className="skip-link" href="#main">Skip to content</a>
 
-      {menuOpen && <div className="sidebar-scrim" onClick={() => setMenuOpen(false)} />}
+      <header className="topbar">
+        <div className="topbar-inner">
+          <Link to="/" className="brand" onMouseEnter={() => prefetchRoute('/')} aria-label="SF TestHub home">
+            <span className="brand-mark"><Check size={15} strokeWidth={3} aria-hidden="true" /></span>
+            <span>TestHub <span className="brand-sub">/ Salesforce</span></span>
+          </Link>
 
-      <aside className={`sidebar ${menuOpen ? 'open' : ''}`} aria-label="Main navigation">
-        <NavLink to="/" className="brand" onClick={() => setMenuOpen(false)}>
-          <span className="brand-mark"><Check size={18} color="#FFFFFF" strokeWidth={3} aria-hidden="true" /></span>
-          <span>SF TestHub<small>Salesforce test portal</small></span>
-        </NavLink>
+          <nav className="nav" aria-label="Main" ref={navRef}>
+            <span className="nav-indicator" style={pill} aria-hidden="true" />
+            {NAV.map(item => {
+              const active = isActive(item.to, location.pathname)
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  className={active ? 'active' : ''}
+                  data-active={active}
+                  aria-current={active ? 'page' : undefined}
+                  onMouseEnter={() => prefetchRoute(item.to)}
+                  onFocus={() => prefetchRoute(item.to)}
+                  title={item.title}
+                >
+                  <item.icon size={15} aria-hidden="true" />
+                  <span className="nav-text">{item.label}</span>
+                </Link>
+              )
+            })}
+          </nav>
 
-        <div className="nav-label">Workspace</div>
-        <nav className="nav">
-          {NAV.map(item => (
-            <NavLink key={item.to} to={item.to} end={item.end} onClick={() => setMenuOpen(false)}>
-              <item.icon size={17} aria-hidden="true" />
-              {item.label}
-            </NavLink>
-          ))}
-        </nav>
-
-        <div className="sidebar-footer">
-          <div className="env-row"><span>API</span><strong>{health ? `v${health.version}` : '—'}</strong></div>
-          <div className="env-row"><span>Database</span><strong>{dbState[1]}</strong></div>
-          <div className="env-row"><span>Salesforce</span><strong>{sfState[1]}</strong></div>
-        </div>
-      </aside>
-
-      <div className="main">
-        <header className="topbar">
-          <button className="btn ghost icon menu-button" onClick={() => setMenuOpen(true)} aria-label="Open navigation">
-            <Menu size={18} />
-          </button>
-          <div className="topbar-title">{title}</div>
-          <div className="topbar-spacer" />
-          <div className="status-chips" aria-label="System status">
-            <StatusChip label="API" state={apiState[0]} text={apiState[1]} />
-            <StatusChip label="Database" state={dbState[0]} text={dbState[1]} />
-            <StatusChip label="Salesforce" state={sfState[0]} text={sfState[1]} />
-          </div>
-          <div className="topbar-actions">
+          <div className="topbar-right">
+            <button className="search-trigger" onClick={() => setPaletteOpen(true)} aria-label="Open command menu">
+              <Search size={15} aria-hidden="true" />
+              <span className="grow">Search or jump to…</span>
+              <kbd>Ctrl K</kbd>
+            </button>
+            <SystemStatus health={health} healthLoaded={healthLoaded} />
             <button
               className="btn ghost icon"
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
               title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
             >
-              {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
             </button>
             {session?.auth_enabled && (
               <button className="btn ghost icon" onClick={logout} aria-label="Sign out" title="Sign out">
-                <LogOut size={17} />
+                <LogOut size={16} />
               </button>
             )}
-            <button
-              className="btn primary"
-              onClick={() => openRunDialog()}
-              disabled={!!activeRun || !health}
-            >
-              {activeRun ? <Loader size={15} className="spin" /> : <Play size={15} />}
-              {activeRun ? 'Running…' : 'Run tests'}
-            </button>
+            <span className="topbar-run">
+              <button className="btn primary" onClick={() => openRunDialog()} disabled={!!activeRun || !health}>
+                {activeRun ? <Loader size={14} className="spin" /> : <Play size={14} />}
+                <span className="btn-text">{activeRun ? 'Running' : 'Run tests'}</span>
+                {!activeRun && <kbd>R</kbd>}
+              </button>
+            </span>
           </div>
-        </header>
+        </div>
 
         {activeRun && (
-          <div className="run-banner" role="status" aria-live="polite">
-            <Loader size={16} className="spin" aria-hidden="true" />
-            Running <strong>{activeRun.label || 'tests'}</strong> against Salesforce… results appear when the run finishes.
-            <Elapsed since={activeRun.startedAt} />
-          </div>
+          <>
+            <div className="run-progress" aria-hidden="true" />
+            <div className="run-banner" role="status" aria-live="polite">
+              <span className="dot live" style={{ background: 'var(--run)' }} aria-hidden="true" />
+              <span>Running <strong>{activeRun.label || 'tests'}</strong><span className="run-label"> against Salesforce · results appear when it finishes</span></span>
+              <Elapsed since={activeRun.startedAt} />
+            </div>
+          </>
         )}
+      </header>
 
-        <main className="content" id="main" tabIndex={-1}>
-          <Outlet />
-        </main>
-      </div>
+      <main className="content" id="main" tabIndex={-1}>
+        <Suspense fallback={<div className="card"><SkeletonRows rows={6} /></div>}>
+          <div className="page" key={location.pathname}>
+            <Outlet />
+          </div>
+        </Suspense>
+      </main>
+
+      <footer className="footer">
+        <span>SF TestHub {health ? `v${health.version}` : ''} · Salesforce API test portal</span>
+        <span className="keys" aria-label="Keyboard shortcuts">
+          <span><kbd>Ctrl</kbd><kbd>K</kbd> search</span>
+          <span><kbd>R</kbd> run tests</span>
+          <span><kbd>G</kbd> then <kbd>D</kbd><kbd>R</kbd><kbd>T</kbd><kbd>E</kbd> go to page</span>
+        </span>
+      </footer>
 
       {runDialog.open && <RunDialog preset={runDialog.preset} />}
+      {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} />}
       <Toasts />
     </div>
   )

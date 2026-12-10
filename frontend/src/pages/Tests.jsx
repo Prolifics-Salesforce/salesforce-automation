@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { FlaskConical, Play, RefreshCw, Search, SearchX, TriangleAlert } from 'lucide-react'
-import { useApi, usePortal } from '../context/PortalContext'
+import { useData, usePortal } from '../context/PortalContext'
 import { api } from '../lib/api'
+import { Q } from '../lib/query'
+import { prefetchRoute } from '../lib/routes'
 import { formatPct, formatSeconds, plural } from '../lib/format'
 import StatusBadge from '../components/StatusBadge'
 import { Alert, Card, EmptyState, HistoryDots, Segmented, SkeletonRows } from '../components/ui'
@@ -26,25 +28,33 @@ function matchesStatus(t, status) {
 }
 
 export default function Tests() {
-  const { openRunDialog, activeRun, health } = usePortal()
+  const { openRunDialog, activeRun, health, notify } = usePortal()
   const [params, setParams] = useSearchParams()
-  const [refreshKey, setRefreshKey] = useState(0)
-  const catalog = useApi(() => api.tests({ refresh: refreshKey > 0 }), [refreshKey])
-  const [query, setQuery] = useState('')
+  const catalog = useData(Q.tests())
   const [selected, setSelected] = useState(() => new Set())
+  const [rescanning, setRescanning] = useState(false)
 
   const status = params.get('status') || ''
   const moduleFilter = params.get('module') || ''
   const marker = params.get('marker') || ''
+  const query = params.get('q') || ''
 
   const data = catalog.data
   const tests = useMemo(() => data?.tests || [], [data])
   const modules = useMemo(() => data?.modules || [], [data])
+  const canRun = !activeRun && !!health
 
   function setParam(key, value) {
     const p = new URLSearchParams(params)
     if (value) p.set(key, value); else p.delete(key)
-    setParams(p)
+    setParams(p, { replace: true })
+  }
+
+  async function rescan() {
+    setRescanning(true)
+    await catalog.reload(() => api.tests({ refresh: true }))
+    setRescanning(false)
+    notify({ tone: 'success', title: 'Catalog rescanned', duration: 3000 })
   }
 
   const visible = useMemo(() => {
@@ -86,7 +96,6 @@ export default function Tests() {
     openRunDialog({ mode: 'tests', nodeids: ids, label: plural(ids.length, 'selected test') })
   }
 
-  // Group visible tests by module, in module order.
   const groups = modules
     .map(m => ({ ...m, tests: visible.filter(t => t.module === m.key) }))
     .filter(g => g.tests.length)
@@ -95,19 +104,16 @@ export default function Tests() {
     <>
       <div className="page-head">
         <div>
-          <h1>Test Cases</h1>
-          <p>The test catalog discovered from the repository, with each test’s recent history.</p>
+          <div className="eyebrow">CATALOG</div>
+          <h1>Test cases</h1>
+          <p>Discovered from the repository by pytest collection, with each test’s recent history.</p>
         </div>
         <div className="actions">
-          <button className="btn" onClick={() => setRefreshKey(k => k + 1)} disabled={catalog.loading}>
-            <RefreshCw size={15} className={catalog.loading && data ? 'spin' : undefined} /> Rescan
+          <button className="btn" onClick={rescan} disabled={rescanning || catalog.loading}>
+            <RefreshCw size={14} className={rescanning ? 'spin' : undefined} /> Rescan
           </button>
-          <button
-            className="btn primary"
-            onClick={runSelected}
-            disabled={!selected.size || !!activeRun || !health}
-          >
-            <Play size={15} /> Run selected{selected.size ? ` (${selected.size})` : ''}
+          <button className="btn primary" onClick={runSelected} disabled={!selected.size || !canRun}>
+            <Play size={14} /> Run selected{selected.size ? ` (${selected.size})` : ''}
           </button>
         </div>
       </div>
@@ -120,7 +126,7 @@ export default function Tests() {
       )}
       {catalog.error && <Alert tone="danger">Could not load tests: {catalog.error.message}</Alert>}
 
-      <Card flush>
+      <Card flush className="mb">
         <div className="toolbar">
           <Segmented
             label="Filter by latest result"
@@ -139,11 +145,11 @@ export default function Tests() {
           <div className="grow" />
           <div className="search">
             <Search size={15} aria-hidden="true" />
-            <input className="input" placeholder="Search tests" value={query} onChange={e => setQuery(e.target.value)} aria-label="Search tests" />
+            <input className="input" placeholder="Search tests" value={query} onChange={e => setParam('q', e.target.value)} aria-label="Search tests" />
           </div>
         </div>
 
-        {catalog.loading && !data ? <SkeletonRows rows={6} />
+        {catalog.loading ? <SkeletonRows rows={6} />
           : !tests.length ? (
             <EmptyState icon={FlaskConical} title="No tests found">
               Add test files named <code>test_*.py</code> under <code>tests/</code>, then rescan.
@@ -169,11 +175,7 @@ export default function Tests() {
                 </thead>
                 {groups.map(g => (
                   <tbody key={g.key}>
-                    <tr>
-                      <td colSpan={8} style={{ background: 'var(--surface-2)', fontWeight: 700, fontSize: 12, color: 'var(--text-2)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                        {g.label} · {plural(g.tests.length, 'test')}
-                      </td>
-                    </tr>
+                    <tr className="group-row"><td colSpan={8}>{g.label} · {plural(g.tests.length, 'test')}</td></tr>
                     {g.tests.map(t => (
                       <tr key={t.nodeid} className={selected.has(t.nodeid) ? 'selected' : ''}>
                         <td className="check">
@@ -181,7 +183,7 @@ export default function Tests() {
                         </td>
                         <td>
                           <div className="test-name">{t.name}</div>
-                          {t.doc && <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>{t.doc}</div>}
+                          {t.doc && <div className="test-doc">{t.doc}</div>}
                           <div className="test-file">{t.file}{t.line ? `:${t.line}` : ''}</div>
                         </td>
                         <td>
@@ -192,7 +194,11 @@ export default function Tests() {
                         </td>
                         <td>
                           {t.last_outcome
-                            ? <Link to={`/runs/${t.last_run_id}`} title={`Open run #${t.last_run_id}`}><StatusBadge status={t.last_outcome} kind="test" /></Link>
+                            ? (
+                              <Link to={`/runs/${t.last_run_id}`} title={`Open run #${t.last_run_id}`} onMouseEnter={() => prefetchRoute(`/runs/${t.last_run_id}`)}>
+                                <StatusBadge status={t.last_outcome} kind="test" />
+                              </Link>
+                            )
                             : <span className="badge">Not run</span>}
                         </td>
                         <td><HistoryDots history={t.history} /></td>
@@ -201,11 +207,11 @@ export default function Tests() {
                         <td className="num">
                           <button
                             className="btn sm"
-                            disabled={!!activeRun || !health}
+                            disabled={!canRun}
                             onClick={() => openRunDialog({ mode: 'tests', nodeids: [t.nodeid], label: t.name })}
                             aria-label={`Run ${t.name}`}
                           >
-                            <Play size={13} /> Run
+                            <Play size={12} /> Run
                           </button>
                         </td>
                       </tr>
@@ -218,27 +224,28 @@ export default function Tests() {
       </Card>
 
       {data && (
-        <div style={{ height: 16 }} />
-      )}
-
-      {data && (
-        <Card title="Modules" sub="Functional areas found under tests/ — folders without tests are listed so coverage gaps are visible" flush>
-          {modules.map(m => (
-            <div className="module-row" key={m.key}>
-              <div>
-                <div className="name">{m.label}</div>
-                <div className="sub">{m.test_count ? plural(m.test_count, 'test') : 'No tests yet — coverage gap'}</div>
+        <Card title="Modules" sub="Functional areas under tests/. Folders without tests are listed so coverage gaps stay visible." flush>
+          <div className="row-list">
+            {modules.map(m => (
+              <div className="list-row" key={m.key}>
+                <div>
+                  <div style={{ fontWeight: 550 }}>{m.label}</div>
+                  <div className="muted" style={{ fontSize: 12.5 }}>{m.test_count ? plural(m.test_count, 'test') : 'No tests yet · coverage gap'}</div>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button className="btn sm ghost" onClick={() => setParam('module', m.key)} disabled={!m.test_count}>Filter</button>
+                  <button
+                    className="btn sm"
+                    disabled={!m.test_count || !canRun}
+                    onClick={() => openRunDialog({ mode: 'modules', modules: [m.key] })}
+                    aria-label={`Run ${m.label}`}
+                  >
+                    <Play size={12} /> Run
+                  </button>
+                </div>
               </div>
-              <button className="btn sm ghost" onClick={() => setParam('module', m.key)} disabled={!m.test_count}>View</button>
-              <button
-                className="btn sm"
-                disabled={!m.test_count || !!activeRun || !health}
-                onClick={() => openRunDialog({ mode: 'modules', modules: [m.key] })}
-              >
-                <Play size={13} /> Run
-              </button>
-            </div>
-          ))}
+            ))}
+          </div>
         </Card>
       )}
     </>

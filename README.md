@@ -117,7 +117,13 @@ hosted database locally, add its URL to `.env`
   filtered by a pytest marker (`@smoke`, `@regression`, ...). Only one run
   executes at a time
 - **Environment** - Salesforce, database, runtime and access status
-- Light and dark themes, keyboard accessible, responsive down to phones
+- **Command menu** (`Ctrl K` or `/`): jump to pages, runs and tests, start
+  module runs, switch theme. Shortcuts: `R` run tests, `G` then `D`/`R`/`T`/`E`
+  to change page, `←`/`→` between runs on a run page
+- Instant navigation: pages are code-split, and links prefetch their page
+  and data on hover; data is cached and refreshed in the background
+- Light and dark themes (solid colors), motion that respects the OS
+  "reduce motion" setting, keyboard accessible, bottom tab bar on phones
 - Optional password sign-in (`PORTAL_PASSWORD`)
 
 ## 5. API

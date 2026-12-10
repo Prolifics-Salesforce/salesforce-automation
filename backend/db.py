@@ -6,6 +6,8 @@ injects. Without it, history is disabled and the API still works.
 
 import json
 import os
+import threading
+import time
 from contextlib import contextmanager
 
 from framework.utilities.logger import get_logger
@@ -30,24 +32,70 @@ def is_enabled():
     return bool(database_url())
 
 
-@contextmanager
-def _connect():
+# Small connection pool. Opening a TLS connection to Neon costs several
+# round trips, so warm processes (local server, warm Vercel functions) reuse
+# idle connections instead of reconnecting on every request.
+_POOL_MAX = 4
+_PING_AFTER_S = 30
+_pool = []  # [(conn, last_used_monotonic)]
+_pool_lock = threading.Lock()
+
+
+def _new_connection():
     import psycopg
     from psycopg.rows import dict_row
 
-    conn = psycopg.connect(
+    # prepare_threshold=None: safe behind Neon's PgBouncer pooler.
+    return psycopg.connect(
         database_url(),
         row_factory=dict_row,
         connect_timeout=10,
+        prepare_threshold=None,
     )
+
+
+def _checkout():
+    while True:
+        with _pool_lock:
+            if not _pool:
+                break
+            conn, last_used = _pool.pop()
+        if conn.closed:
+            continue
+        if time.monotonic() - last_used > _PING_AFTER_S:
+            try:
+                conn.execute("SELECT 1")
+                conn.rollback()
+            except Exception:
+                conn.close()
+                continue
+        return conn
+    return _new_connection()
+
+
+@contextmanager
+def _connect():
+    conn = _checkout()
+    healthy = False
     try:
         yield conn
         conn.commit()
+        healthy = True
     except Exception:
-        conn.rollback()
+        try:
+            conn.rollback()
+            healthy = True
+        except Exception:
+            pass
         raise
     finally:
-        conn.close()
+        if healthy and not conn.closed:
+            with _pool_lock:
+                if len(_pool) < _POOL_MAX:
+                    _pool.append((conn, time.monotonic()))
+                    conn = None
+        if conn is not None:
+            conn.close()
 
 
 SCHEMA = """

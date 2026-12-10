@@ -3,6 +3,7 @@ import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from 'react'
 import { api } from '../lib/api'
+import { useQuery } from '../lib/query'
 
 const PortalContext = createContext(null)
 
@@ -31,7 +32,9 @@ export function PortalProvider({ children }) {
   }, [theme])
 
   const dismissToast = useCallback(id => {
-    setToasts(list => list.filter(t => t.id !== id))
+    // Mark as leaving so the exit animation plays, then remove.
+    setToasts(list => list.map(t => (t.id === id ? { ...t, leaving: true } : t)))
+    setTimeout(() => setToasts(list => list.filter(t => t.id !== id)), 220)
   }, [])
 
   const notify = useCallback((toast) => {
@@ -130,25 +133,8 @@ export function usePortal() {
   return ctx
 }
 
-/** Load data from an async function; reloads when deps or dataVersion change. */
-export function useApi(fn, deps = []) {
+/** Subscribe to a cached query; refetches after every finished run. */
+export function useData(def) {
   const { dataVersion } = usePortal()
-  const [state, setState] = useState({ data: null, error: null, loading: true })
-
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setState(s => ({ ...s, loading: true }))
-    try {
-      const data = await fn()
-      setState({ data, error: null, loading: false })
-    } catch (error) {
-      setState(s => ({ data: s.data, error, loading: false }))
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps)
-
-  useEffect(() => {
-    load(dataVersion > 0)
-  }, [load, dataVersion])
-
-  return { ...state, reload: load }
+  return useQuery(def, dataVersion)
 }

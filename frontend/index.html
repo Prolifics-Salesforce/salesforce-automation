@@ -4,7 +4,17 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="SF TestHub: run, track and investigate the Salesforce API test suite." />
+    <meta name="theme-color" content="#F6F6F3" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0B0B0A" media="(prefers-color-scheme: dark)" />
     <title>SF TestHub</title>
+    <script>
+      // Apply the saved or OS theme before first paint (no flash).
+      try {
+        var t = localStorage.getItem('testhub-theme')
+        document.documentElement.dataset.theme = t || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

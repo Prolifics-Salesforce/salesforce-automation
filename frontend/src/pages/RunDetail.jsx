@@ -1,16 +1,19 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import {
-  ChevronDown, ChevronLeft, ChevronRight, Copy, Download, FileCode, ListChecks,
-  RotateCcw, Search, SearchX, Terminal,
+  ChevronLeft, ChevronRight, Copy, Download, FileCode, ListChecks, RotateCcw,
+  Search, SearchX, Terminal,
 } from 'lucide-react'
-import { useApi, usePortal } from '../context/PortalContext'
+import { useData, usePortal } from '../context/PortalContext'
 import { api } from '../lib/api'
+import { Q } from '../lib/query'
+import { isTyping } from '../lib/hooks'
+import { prefetchRoute } from '../lib/routes'
 import {
   downloadFile, formatDateTime, formatDuration, formatSeconds, plural, toCsv,
 } from '../lib/format'
 import StatusBadge from '../components/StatusBadge'
-import { Alert, Card, EmptyState, ResultBar, Segmented, SkeletonRows } from '../components/ui'
+import { Alert, Card, CountUp, EmptyState, ResultBar, Segmented, SkeletonRows, Tabs } from '../components/ui'
 
 const OUTCOME_FILTERS = ['all', 'failed', 'error', 'skipped', 'passed']
 
@@ -18,8 +21,8 @@ export default function RunDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
   const { openRunDialog, activeRun, notify } = usePortal()
-  const run = useApi(() => api.run(id), [id])
-  const catalog = useApi(() => api.tests(), [])
+  const run = useData(Q.run(id))
+  const catalog = useData(Q.tests())
   const moduleName = key => catalog.data?.modules?.find(m => m.key === key)?.label || key
   const [tab, setTab] = useState('tests')
   const [filter, setFilter] = useState('all')
@@ -28,15 +31,30 @@ export default function RunDetail() {
 
   const r = run.data
   const tests = useMemo(() => r?.tests || [], [r])
+  const { reload } = run
 
   // Poll while the run is still in progress.
   const stillRunning = r?.status === 'running'
-  const { reload } = run
   useEffect(() => {
-    if (!stillRunning) return
-    const t = setInterval(() => reload(true), 5000)
+    if (!stillRunning) return undefined
+    const t = setInterval(() => reload(), 5000)
     return () => clearInterval(t)
   }, [stillRunning, reload])
+
+  // Prefetch neighbours; ← and → move between runs.
+  const prevId = r?.previous_id
+  const nextId = r?.next_id
+  useEffect(() => {
+    if (prevId) prefetchRoute(`/runs/${prevId}`)
+    if (nextId) prefetchRoute(`/runs/${nextId}`)
+    const onKey = e => {
+      if (isTyping(e) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.overlay')) return
+      if (e.key === 'ArrowLeft' && prevId) navigate(`/runs/${prevId}`)
+      if (e.key === 'ArrowRight' && nextId) navigate(`/runs/${nextId}`)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [prevId, nextId, navigate])
 
   const counts = useMemo(() => {
     const c = { all: tests.length, passed: 0, failed: 0, error: 0, skipped: 0 }
@@ -79,7 +97,7 @@ export default function RunDetail() {
   function exportCsv() {
     const csv = toCsv(tests, [
       { label: 'Test', value: t => t.nodeid },
-      { label: 'Module', value: t => t.module },
+      { label: 'Module', value: t => moduleName(t.module) },
       { label: 'Outcome', value: t => t.outcome },
       { label: 'Duration (s)', value: t => t.duration_s?.toFixed(3) },
       { label: 'Message', value: t => t.message },
@@ -96,7 +114,7 @@ export default function RunDetail() {
     }
   }
 
-  if (run.loading && !r) return <Card><SkeletonRows rows={8} /></Card>
+  if (run.loading) return <Card><SkeletonRows rows={8} /></Card>
 
   if (run.error) {
     return (
@@ -113,26 +131,27 @@ export default function RunDetail() {
   }
 
   const isRunning = r.status === 'running'
+  const failures = r.failed + r.errors_count
 
   return (
     <>
       <nav className="breadcrumbs" aria-label="Breadcrumb">
-        <Link to="/runs">Test Runs</Link><ChevronRight size={13} /> <span>Run #{r.id}</span>
+        <Link to="/runs">Test runs</Link><ChevronRight size={13} aria-hidden="true" /><span aria-current="page">Run #{r.id}</span>
       </nav>
 
       <div className="page-head">
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
             <h1>Run #{r.id}</h1>
             <StatusBadge status={r.status} size="lg" />
           </div>
           <p>{r.scope_label || 'Full suite'} · started {formatDateTime(r.started_at)}</p>
         </div>
         <div className="actions">
-          <button className="btn icon" disabled={!r.previous_id} onClick={() => navigate(`/runs/${r.previous_id}`)} aria-label="Previous run" title="Previous run">
+          <button className="btn icon" disabled={!prevId} onClick={() => navigate(`/runs/${prevId}`)} aria-label="Previous run" title="Previous run (←)">
             <ChevronLeft size={16} />
           </button>
-          <button className="btn icon" disabled={!r.next_id} onClick={() => navigate(`/runs/${r.next_id}`)} aria-label="Next run" title="Next run">
+          <button className="btn icon" disabled={!nextId} onClick={() => navigate(`/runs/${nextId}`)} aria-label="Next run" title="Next run (→)">
             <ChevronRight size={16} />
           </button>
           {failedIds.length > 0 && (
@@ -141,56 +160,56 @@ export default function RunDetail() {
               disabled={!!activeRun}
               onClick={() => openRunDialog({ mode: 'tests', nodeids: failedIds, label: `Re-run ${plural(failedIds.length, 'failed test')} of #${r.id}` })}
             >
-              <RotateCcw size={15} /> Re-run failed
+              <RotateCcw size={14} /> Re-run failed
             </button>
           )}
           <button className="btn primary" disabled={!!activeRun || isRunning} onClick={rerun}>
-            <RotateCcw size={15} /> Re-run
+            <RotateCcw size={14} /> Re-run
           </button>
         </div>
       </div>
 
-      {isRunning && <Alert tone="info">This run is still in progress. Refresh in a moment to see results.</Alert>}
+      {isRunning && <Alert tone="info">This run is still in progress. The page updates automatically.</Alert>}
       {r.status === 'aborted' && <Alert tone="warning">{r.errors || 'This run did not finish.'}</Alert>}
 
       <Card className="mb" flush>
-        <dl className="meta-list" style={{ margin: 0 }}>
-          <div><dt>Total tests</dt><dd style={{ fontSize: 20 }}>{r.total}</dd></div>
-          <div><dt>Passed</dt><dd className={r.passed ? 'cell-pass' : ''} style={{ fontSize: 20 }}>{r.passed}</dd></div>
-          <div><dt>Failed / errors</dt><dd className={r.failed + r.errors_count ? 'cell-fail' : ''} style={{ fontSize: 20 }}>{r.failed} / {r.errors_count}</dd></div>
-          <div><dt>Skipped</dt><dd style={{ fontSize: 20 }}>{r.skipped}</dd></div>
+        <dl className="meta-list">
+          <div><dt>Total tests</dt><dd className="big"><CountUp value={r.total} /></dd></div>
+          <div><dt>Passed</dt><dd className={`big ${r.passed ? 'cell-pass' : ''}`}><CountUp value={r.passed} /></dd></div>
+          <div><dt>Failed / errors</dt><dd className={`big ${failures ? 'cell-fail' : ''}`}>{r.failed} / {r.errors_count}</dd></div>
+          <div><dt>Skipped</dt><dd className="big"><CountUp value={r.skipped} /></dd></div>
         </dl>
-        <div style={{ padding: '0 18px 16px' }}>
+        <div style={{ padding: '0 20px 18px' }}>
           <ResultBar passed={r.passed} failed={r.failed} errors={r.errors_count} skipped={r.skipped} large />
         </div>
-        <dl className="meta-list" style={{ margin: 0, borderTop: '1px solid var(--border)' }}>
+        <dl className="meta-list" style={{ borderTop: '1px solid var(--line)' }}>
           <div><dt>Duration</dt><dd>{isRunning ? '…' : formatDuration(r.duration_ms)}</dd></div>
           <div><dt>Finished</dt><dd>{formatDateTime(r.finished_at)}</dd></div>
           <div><dt>Environment</dt><dd style={{ textTransform: 'uppercase' }}>{r.environment || '—'}</dd></div>
-          <div><dt>Trigger · exit code</dt><dd>{r.trigger || 'Portal'} · {r.return_code ?? '—'}</dd></div>
+          <div><dt>Trigger · exit code</dt><dd>{r.trigger || 'Portal'} · <span className="mono">{r.return_code ?? '—'}</span></dd></div>
         </dl>
       </Card>
 
-      <div style={{ height: 16 }} />
-
       <Card flush>
-        <div className="tabs" role="tablist" aria-label="Run details">
-          <button role="tab" aria-selected={tab === 'tests'} onClick={() => setTab('tests')}>
-            <ListChecks size={14} style={{ verticalAlign: -2, marginRight: 6 }} />Test results ({tests.length})
-          </button>
-          <button role="tab" aria-selected={tab === 'console'} onClick={() => setTab('console')}>
-            <Terminal size={14} style={{ verticalAlign: -2, marginRight: 6 }} />Console output
-          </button>
+        <Tabs
+          label="Run details"
+          value={tab}
+          onChange={setTab}
+          items={[
+            { value: 'tests', label: `Test results (${tests.length})`, icon: ListChecks },
+            { value: 'console', label: 'Console output', icon: Terminal },
+          ]}
+        >
           <div style={{ flex: 1 }} />
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <a className="btn sm ghost" href={api.junitUrl(r.id)} download><FileCode size={14} /> JUnit XML</a>
+          <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+            <a className="btn sm ghost" href={api.junitUrl(r.id)} download><FileCode size={14} /> JUnit</a>
             <button className="btn sm ghost" onClick={exportCsv} disabled={!tests.length}><Download size={14} /> CSV</button>
             <button className="btn sm ghost" onClick={exportJson}><Download size={14} /> JSON</button>
           </div>
-        </div>
+        </Tabs>
 
         {tab === 'tests' && (
-          <>
+          <div key="tests" style={{ animation: 'fade 200ms ease both' }}>
             <div className="toolbar">
               <Segmented
                 label="Filter by outcome"
@@ -205,13 +224,7 @@ export default function RunDetail() {
               <div className="grow" />
               <div className="search">
                 <Search size={15} aria-hidden="true" />
-                <input
-                  className="input"
-                  placeholder="Search tests or messages"
-                  value={query}
-                  onChange={e => setQuery(e.target.value)}
-                  aria-label="Search tests"
-                />
+                <input className="input" placeholder="Search tests or messages" value={query} onChange={e => setQuery(e.target.value)} aria-label="Search tests" />
               </div>
             </div>
 
@@ -226,7 +239,7 @@ export default function RunDetail() {
                 <table className="table">
                   <thead>
                     <tr>
-                      <th style={{ width: 36 }}><span className="sr-only">Expand</span></th>
+                      <th style={{ width: 44 }}><span className="sr-only">Expand</span></th>
                       <th>Test</th>
                       <th>Module</th>
                       <th>Outcome</th>
@@ -248,16 +261,14 @@ export default function RunDetail() {
                                   aria-label={open ? 'Hide details' : 'Show details'}
                                   onClick={e => { e.stopPropagation(); toggle(t.nodeid) }}
                                 >
-                                  {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                                  <ChevronRight size={15} className={`chev ${open ? 'open' : ''}`} />
                                 </button>
                               )}
                             </td>
                             <td>
                               <div className="test-name">{t.name}</div>
                               <div className="test-file">{t.file}</div>
-                              {!open && t.message && t.outcome !== 'passed' && (
-                                <div className="failure-message">{t.message}</div>
-                              )}
+                              {!open && t.message && t.outcome !== 'passed' && <div className="failure-message">{t.message}</div>}
                             </td>
                             <td className="nowrap">{moduleName(t.module)}</td>
                             <td><StatusBadge status={t.outcome} kind="test" /></td>
@@ -267,10 +278,12 @@ export default function RunDetail() {
                             <tr className="expand-row">
                               <td />
                               <td colSpan={4}>
-                                {t.message && <div className="failure-message" style={{ marginBottom: 10 }}>{t.message}</div>}
-                                {t.details
-                                  ? <pre className="code-block">{t.details}</pre>
-                                  : <div style={{ color: 'var(--text-3)', fontSize: 12 }}>No traceback recorded.</div>}
+                                <div className="expand-inner">
+                                  {t.message && <div className="failure-message" style={{ marginBottom: 10 }}>{t.message}</div>}
+                                  {t.details
+                                    ? <pre className="code-block">{t.details}</pre>
+                                    : <div className="muted" style={{ fontSize: 12 }}>No traceback recorded.</div>}
+                                </div>
                               </td>
                             </tr>
                           )}
@@ -281,11 +294,11 @@ export default function RunDetail() {
                 </table>
               </div>
             )}
-          </>
+          </div>
         )}
 
         {tab === 'console' && (
-          <div className="card-body">
+          <div className="card-body" key="console" style={{ animation: 'fade 200ms ease both' }}>
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 10 }}>
               <button className="btn sm" onClick={copyOutput}><Copy size={14} /> Copy</button>
             </div>

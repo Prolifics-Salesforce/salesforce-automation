@@ -1,13 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { ChevronLeft, ChevronRight, History, Play, RefreshCw } from 'lucide-react'
-import { useApi, usePortal } from '../context/PortalContext'
-import { api } from '../lib/api'
+import { useData, usePortal } from '../context/PortalContext'
+import { prefetchRoute, RUNS_PAGE_SIZE, runsQuery } from '../lib/routes'
 import { formatDateTime, formatDuration, relativeTime } from '../lib/format'
 import StatusBadge from '../components/StatusBadge'
 import { Alert, Card, EmptyState, ResultBar, Segmented, SkeletonRows } from '../components/ui'
-
-const PAGE_SIZE = 20
 
 const FILTERS = [
   { value: '', label: 'All' },
@@ -24,57 +22,41 @@ export default function Runs() {
   const status = params.get('status') || ''
   const page = Math.max(1, Number(params.get('page')) || 1)
 
-  const runs = useApi(
-    () => api.runs({ limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, status: status || undefined }),
-    [status, page],
-  )
+  const runs = useData(runsQuery(status, page))
+  const { reload } = runs
 
   // Keep the list fresh while any run is in progress (here or elsewhere).
   const anyRunning = runs.data?.runs?.some(r => r.status === 'running')
-  const { reload } = runs
   useEffect(() => {
-    if (!anyRunning) return
-    const t = setInterval(() => reload(true), 5000)
+    if (!anyRunning) return undefined
+    const t = setInterval(() => reload(), 5000)
     return () => clearInterval(t)
   }, [anyRunning, reload])
 
-  const [refreshing, setRefreshing] = useState(false)
-  async function refresh() {
-    setRefreshing(true)
-    await reload(true)
-    setRefreshing(false)
-  }
-
-  function setFilter(next) {
+  function update(changes) {
     const p = new URLSearchParams(params)
-    if (next) p.set('status', next); else p.delete('status')
-    p.delete('page')
-    setParams(p)
-  }
-
-  function goPage(n) {
-    const p = new URLSearchParams(params)
-    if (n > 1) p.set('page', n); else p.delete('page')
-    setParams(p)
+    Object.entries(changes).forEach(([k, v]) => (v ? p.set(k, v) : p.delete(k)))
+    setParams(p, { replace: true })
   }
 
   const data = runs.data
   const total = data?.total || 0
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  const pages = Math.max(1, Math.ceil(total / RUNS_PAGE_SIZE))
 
   return (
     <>
       <div className="page-head">
         <div>
-          <h1>Test Runs</h1>
-          <p>Every execution of the suite, newest first.</p>
+          <div className="eyebrow">HISTORY</div>
+          <h1>Test runs</h1>
+          <p>Every execution of the suite, newest first. Select a run to see each test’s outcome and output.</p>
         </div>
         <div className="actions">
-          <button className="btn" onClick={refresh} disabled={refreshing}>
-            <RefreshCw size={15} className={refreshing ? 'spin' : undefined} /> Refresh
+          <button className="btn" onClick={() => reload()} disabled={runs.fetching}>
+            <RefreshCw size={14} className={runs.fetching ? 'spin' : undefined} /> Refresh
           </button>
           <button className="btn primary" onClick={() => openRunDialog()} disabled={!!activeRun || !health}>
-            <Play size={15} /> Run tests
+            <Play size={14} /> Run tests
           </button>
         </div>
       </div>
@@ -86,14 +68,12 @@ export default function Runs() {
 
       <Card flush>
         <div className="toolbar">
-          <Segmented label="Filter by status" options={FILTERS} value={status} onChange={setFilter} />
+          <Segmented label="Filter by status" options={FILTERS} value={status} onChange={v => update({ status: v, page: null })} />
           <div className="grow" />
-          <span style={{ color: 'var(--text-3)', fontSize: 13 }}>
-            {data ? `${total} run${total === 1 ? '' : 's'}` : ''}
-          </span>
+          <span className="muted" style={{ fontSize: 13 }}>{data ? `${total} run${total === 1 ? '' : 's'}` : ''}</span>
         </div>
 
-        {runs.loading && !data ? <SkeletonRows rows={6} />
+        {runs.loading ? <SkeletonRows rows={6} />
           : !data?.runs?.length ? (
             <EmptyState icon={History} title={status ? 'No runs with this status' : 'No runs yet'}>
               {status ? 'Try another filter.' : 'Start a run to see it here.'}
@@ -107,7 +87,7 @@ export default function Runs() {
                     <th>Status</th>
                     <th>Scope</th>
                     <th>Started</th>
-                    <th style={{ width: 180 }}>Results</th>
+                    <th style={{ width: 170 }}>Results</th>
                     <th className="num">Passed</th>
                     <th className="num">Failed</th>
                     <th className="num">Skipped</th>
@@ -115,12 +95,18 @@ export default function Runs() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.runs.map(r => (
-                    <tr key={r.id} className="clickable" onClick={() => navigate(`/runs/${r.id}`)}>
-                      <td><Link to={`/runs/${r.id}`} onClick={e => e.stopPropagation()}><strong>#{r.id}</strong></Link></td>
+                  {data.runs.map((r, i) => (
+                    <tr
+                      key={r.id}
+                      className="clickable"
+                      style={{ animationDelay: `${i * 25}ms` }}
+                      onClick={() => navigate(`/runs/${r.id}`)}
+                      onMouseEnter={() => prefetchRoute(`/runs/${r.id}`)}
+                    >
+                      <td><Link className="run-id" to={`/runs/${r.id}`} onClick={e => e.stopPropagation()}>#{r.id}</Link></td>
                       <td><StatusBadge status={r.status} /></td>
                       <td>
-                        <div>{r.scope_label || 'Full suite'}</div>
+                        <div style={{ fontWeight: 500 }}>{r.scope_label || 'Full suite'}</div>
                         <div className="muted" style={{ fontSize: 12 }}>{r.trigger || '—'}{r.environment ? ` · ${r.environment.toUpperCase()}` : ''}</div>
                       </td>
                       <td className="nowrap" title={formatDateTime(r.started_at)}>
@@ -139,14 +125,14 @@ export default function Runs() {
             </div>
           )}
 
-        {total > PAGE_SIZE && (
+        {total > RUNS_PAGE_SIZE && (
           <div className="pagination">
             <span>Page {page} of {pages}</span>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn sm" disabled={page <= 1} onClick={() => goPage(page - 1)}>
+              <button className="btn sm" disabled={page <= 1} onClick={() => update({ page: page - 1 > 1 ? String(page - 1) : null })}>
                 <ChevronLeft size={14} /> Previous
               </button>
-              <button className="btn sm" disabled={page >= pages} onClick={() => goPage(page + 1)}>
+              <button className="btn sm" disabled={page >= pages} onClick={() => update({ page: String(page + 1) })}>
                 Next <ChevronRight size={14} />
               </button>
             </div>

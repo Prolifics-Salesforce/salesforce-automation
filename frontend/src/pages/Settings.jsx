@@ -1,6 +1,6 @@
 import { CircleCheck, CircleX, Cloud, Database, KeyRound, Server, ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-react'
-import { useApi } from '../context/PortalContext'
-import { api } from '../lib/api'
+import { useData } from '../context/PortalContext'
+import { Q } from '../lib/query'
 import { Alert, Card, SkeletonRows } from '../components/ui'
 
 function Check({ ok, okText, badText, warn }) {
@@ -12,14 +12,19 @@ function Check({ ok, okText, badText, warn }) {
   )
 }
 
+function Title({ icon: Icon, children }) {
+  return <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}><Icon size={15} aria-hidden="true" />{children}</span>
+}
+
 export default function Settings() {
-  const config = useApi(() => api.config(), [])
+  const config = useData(Q.config())
   const c = config.data
 
   return (
     <>
       <div className="page-head">
         <div>
+          <div className="eyebrow">CONFIGURATION</div>
           <h1>Environment</h1>
           <p>Connection and runtime details for this portal. Secrets are never shown.</p>
         </div>
@@ -27,7 +32,7 @@ export default function Settings() {
 
       {config.error && <Alert tone="danger">Could not load configuration: {config.error.message}</Alert>}
 
-      {config.loading && !c ? <Card><SkeletonRows rows={8} /></Card> : c && (
+      {config.loading ? <Card><SkeletonRows rows={8} /></Card> : c && (
         <>
           {!c.salesforce.configured && (
             <Alert tone="warning" icon={TriangleAlert}>
@@ -38,7 +43,7 @@ export default function Settings() {
           )}
 
           <div className="grid halves">
-            <Card title={<span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}><Cloud size={16} /> Salesforce</span>} flush>
+            <Card title={<Title icon={Cloud}>Salesforce</Title>} ruled flush>
               <dl className="kv">
                 <dt>Status</dt>
                 <dd><Check ok={c.salesforce.configured} okText="Configured" badText="Not configured" warn /></dd>
@@ -50,7 +55,7 @@ export default function Settings() {
               </dl>
             </Card>
 
-            <Card title={<span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}><Database size={16} /> Database</span>} flush>
+            <Card title={<Title icon={Database}>Database</Title>} ruled flush>
               <dl className="kv">
                 <dt>Status</dt>
                 <dd>
@@ -66,18 +71,18 @@ export default function Settings() {
               </dl>
             </Card>
 
-            <Card title={<span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}><Server size={16} /> Runtime</span>} flush>
+            <Card title={<Title icon={Server}>Runtime</Title>} ruled flush>
               <dl className="kv">
                 <dt>Platform</dt><dd>{c.runtime.platform}{c.runtime.region ? ` · ${c.runtime.region}` : ''}</dd>
                 <dt>Python</dt><dd className="mono">{c.runtime.python}</dd>
                 <dt>Run time limit</dt><dd>{c.runtime.run_timeout_s} s per run</dd>
                 <dt>Environment label</dt><dd style={{ textTransform: 'uppercase' }}>{c.environment}</dd>
                 <dt>Portal version</dt><dd className="mono">v{c.app_version}</dd>
-                <dt>API docs</dt><dd><a href="/api/docs" target="_blank" rel="noreferrer">/api/docs</a></dd>
+                <dt>API docs</dt><dd><a className="link" href="/api/docs" target="_blank" rel="noreferrer">/api/docs</a></dd>
               </dl>
             </Card>
 
-            <Card title={<span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}><KeyRound size={16} /> Access</span>} flush>
+            <Card title={<Title icon={KeyRound}>Access</Title>} ruled flush>
               <dl className="kv">
                 <dt>Portal sign-in</dt>
                 <dd>
@@ -86,7 +91,7 @@ export default function Settings() {
                     : <span className="badge skipped"><ShieldAlert size={13} aria-hidden="true" />Open to anyone with the link</span>}
                 </dd>
                 <dt>How to enable</dt>
-                <dd style={{ display: 'block', fontWeight: 400, color: 'var(--text-2)' }}>
+                <dd style={{ display: 'block', fontWeight: 400, color: 'var(--ink-2)' }}>
                   Set a <code>PORTAL_PASSWORD</code> environment variable on Vercel and redeploy. Everyone then signs
                   in with that password; sessions last 12 hours.
                 </dd>

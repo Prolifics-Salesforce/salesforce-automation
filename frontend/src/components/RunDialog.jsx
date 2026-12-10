@@ -51,19 +51,30 @@ export default function RunDialog({ preset }) {
 
   const canRun = catalog && matching.length > 0 && (mode !== 'modules' || modules.length > 0)
 
+  useEffect(() => {
+    const onKey = e => {
+      if (e.key === 'Enter' && !e.shiftKey && e.target.tagName !== 'BUTTON' && e.target.tagName !== 'SELECT' && canRun) {
+        e.preventDefault()
+        submit()
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  })
+
   return (
     <Modal
       title="Run tests"
       onClose={closeRunDialog}
       footer={(
         <>
-          <span className="muted" style={{ color: 'var(--text-2)', fontSize: 13 }}>
-            {catalog ? <>Will run <strong>{plural(matching.length, 'test')}</strong></> : 'Loading…'}
+          <span style={{ color: 'var(--ink-2)', fontSize: 13 }} aria-live="polite">
+            {catalog ? <>Will run <strong style={{ color: 'var(--ink)' }}>{plural(matching.length, 'test')}</strong></> : 'Loading…'}
           </span>
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn" onClick={closeRunDialog}>Cancel</button>
             <button className="btn primary" onClick={submit} disabled={!canRun}>
-              <Play size={15} /> Start run
+              <Play size={14} /> Start run <kbd>↵</kbd>
             </button>
           </div>
         </>

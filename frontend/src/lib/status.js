@@ -21,8 +21,8 @@ export const TEST_OUTCOME = {
 }
 
 export const SERIES = [
-  { key: 'passed', label: 'Passed', color: 'var(--mark-passed)' },
-  { key: 'failed', label: 'Failed', color: 'var(--mark-failed)' },
-  { key: 'errors_count', label: 'Error', color: 'var(--mark-error)' },
-  { key: 'skipped', label: 'Skipped', color: 'var(--mark-skipped)' },
+  { key: 'passed', label: 'Passed', color: 'var(--pass)' },
+  { key: 'failed', label: 'Failed', color: 'var(--fail)' },
+  { key: 'errors_count', label: 'Error', color: 'var(--error)' },
+  { key: 'skipped', label: 'Skipped', color: 'var(--skip)' },
 ]
