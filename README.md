@@ -22,7 +22,9 @@ web dashboard (React) to run the suite and keep a history of every run.
     framework/           Auth, Salesforce client, services, logging
     frontend/            React dashboard (see frontend/README.md)
     scripts/             Vercel helpers (push .env settings to Vercel)
-    tests/               Pytest suites (see "What is tested")
+    tests/               Salesforce test suites (see "What is tested")
+    portal_tests/        Unit tests for the portal itself (no Salesforce)
+    .github/workflows/   CI: build, lint and unit tests on every push
     vercel.json          Build, routing and function settings
 
 ## 1. Salesforce Setup
@@ -130,6 +132,15 @@ Check the Salesforce connection:
     python -m pytest tests/api/lead         # one module
     python -m pytest tests -m smoke         # by marker (see pytest.ini)
     python -m pytest tests --junitxml=reports/results.xml
+
+### Portal unit tests and CI
+
+    python -m pytest portal_tests -q
+
+These check org validation, secret encryption, that test processes never
+receive server secrets, and run-scope input checks. GitHub Actions
+(`.github/workflows/ci.yml`) runs them plus the frontend lint and build on
+every push; it needs no secrets and never calls Salesforce.
 
 ### Dashboard + API
 

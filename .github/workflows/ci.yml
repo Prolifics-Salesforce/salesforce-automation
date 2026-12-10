@@ -1,0 +1,45 @@
+name: CI
+
+# Checks every push and pull request. Does not call Salesforce and needs no
+# secrets: the Salesforce suites run from the portal (or locally with .env).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Compile all Python
+        run: python -m compileall -q backend framework tests conftest.py api
+      - name: Portal unit tests
+        run: python -m pytest portal_tests -q
+      - name: Salesforce suites collect
+        run: python -m pytest tests --collect-only -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
