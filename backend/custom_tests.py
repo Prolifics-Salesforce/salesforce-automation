@@ -227,8 +227,6 @@ def workspace():
         for name in ("conftest.py", "pytest.ini"):
             if (PROJECT_ROOT / name).exists():
                 shutil.copy2(PROJECT_ROOT / name, target / name)
-        if (PROJECT_ROOT / "test_data").is_dir():
-            shutil.copytree(PROJECT_ROOT / "test_data", target / "test_data", ignore=_ignore)
 
         files = {}
         with db._connect() as conn:

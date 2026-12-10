@@ -22,7 +22,7 @@ AUTOMATION_CHILDREN = {
 def sf_client():
     """Signed-in Salesforce REST client shared by the whole run."""
 
-    if not (os.getenv("SF_CLIENT_ID") and os.getenv("SF_CLIENT_SECRET")):
+    if not (os.getenv("SF_CLIENT_ID") and os.getenv("SF_CLIENT_SECRET") and os.getenv("SF_LOGIN_URL")):
         pytest.fail(
             "No Salesforce org is configured. Add one in the portal under "
             "Settings > Salesforce orgs, or set SF_CLIENT_ID / SF_CLIENT_SECRET / "

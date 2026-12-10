@@ -6,7 +6,6 @@ application:
 salesforce:
   api_version: v68.0
   timeout: 30
-  login_url: https://test.salesforce.com
 
 execution:
   environment: qa

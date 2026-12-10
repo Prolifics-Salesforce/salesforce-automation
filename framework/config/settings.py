@@ -57,20 +57,16 @@ class Settings:
 
         self.api_version = os.getenv(
             "SF_API_VERSION",
-            salesforce_config.get("api_version", "vXX.X")
+            salesforce_config.get("api_version", "v68.0")
         )
 
         self.timeout = int(
             salesforce_config.get("timeout", 30)
         )
 
-        self.login_url = os.getenv(
-            "SF_LOGIN_URL",
-            salesforce_config.get(
-                "login_url",
-                "https://test.salesforce.com"
-            )
-        )
+        # The org's My Domain URL; comes from the org picked in the portal
+        # (or SF_LOGIN_URL in .env). No built-in default.
+        self.login_url = os.getenv("SF_LOGIN_URL", "").strip()
 
         self.log_level = config.get(
             "execution", {}
