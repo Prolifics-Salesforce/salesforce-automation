@@ -74,3 +74,71 @@ def records(sf_client, org_objects):
 def tag():
     """Unique tag for names in this test, e.g. 'TestHub Lead k3f9x2'."""
     return run_tag()
+
+
+class LeadStatuses:
+    """This org's lead process, read from its Lead Status setup."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.all = [r["ApiName"] for r in rows]
+        self.open = [r["ApiName"] for r in rows if not r["IsConverted"]]
+        self.converted = next((r["ApiName"] for r in rows if r["IsConverted"]), None)
+        self.default = next((r["ApiName"] for r in rows if r["IsDefault"]), None)
+
+
+@pytest.fixture(scope="session")
+def lead_statuses(sf_client):
+    """The org's lead statuses in process order: .open, .converted, .default."""
+    return LeadStatuses(sf_client.query(
+        "SELECT ApiName, MasterLabel, IsConverted, IsDefault, SortOrder FROM LeadStatus ORDER BY SortOrder"
+    ))
+
+
+@pytest.fixture
+def convert_lead(sf_client, records, lead_statuses):
+    """Convert a lead to the org's converted status; the account, contact and
+    opportunity it creates are deleted when the test ends."""
+    if not lead_statuses.converted:
+        pytest.skip("This org has no converted lead status")
+
+    def convert(lead_id, opportunity_name=None, create_opportunity=True):
+        # Converted records must be owned by a user; when the org's automation
+        # has handed the lead to a queue, give them to the user running the tests.
+        lead = sf_client.get_record("Lead", lead_id, ["OwnerId", "CreatedById"])
+        owner = None if lead["OwnerId"].startswith("005") else lead["CreatedById"]
+        result = sf_client.convert_lead(
+            lead_id, lead_statuses.converted, opportunity_name, create_opportunity, owner_id=owner)
+        for sobject, key in (("Account", "account_id"), ("Contact", "contact_id"), ("Opportunity", "opportunity_id")):
+            if result[key]:
+                records.add(sobject, result[key])
+        return result
+
+    return convert
+
+
+# What sales knows about a lead by the time it is qualified. Service Interest
+# is a custom field some orgs have; their conversion rules require it.
+QUALIFIED_LEAD = {
+    "FirstName": "Priya", "Title": "Head of IT", "Phone": "+1 415 555 0100",
+    "Industry": "Consulting", "Rating": "Hot", "AnnualRevenue": 2500000, "LeadSource": "Web",
+    "Service_Interest__c": "Salesforce;QE",
+}
+
+
+@pytest.fixture
+def qualified_details(metadata_service):
+    """QUALIFIED_LEAD limited to the fields and picklist values this org has."""
+    fields = {f["name"]: f for f in metadata_service.get_object_metadata("Lead")["fields"]}
+    details = {}
+    for name, value in QUALIFIED_LEAD.items():
+        field = fields.get(name)
+        if not field or not field["updateable"]:
+            continue
+        if field["type"] in ("picklist", "multipicklist"):
+            offered = {p["value"] for p in field.get("picklistValues", []) if p.get("active")}
+            value = ";".join(v for v in value.split(";") if v in offered)
+            if not value:
+                continue
+        details[name] = value
+    return details

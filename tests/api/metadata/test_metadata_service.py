@@ -28,18 +28,27 @@ def test_opportunity_has_won_and_lost_stages(metadata_service):
     assert {"Closed Won", "Closed Lost"} <= set(stages)
 
 
+@pytest.fixture
+def service_interest(metadata_service):
+    """Lead.Service_Interest__c, a custom field only some orgs have."""
+    try:
+        return metadata_service.get_field("Lead", "Service_Interest__c")
+    except ValueError:
+        pytest.skip("This org has no Lead Service Interest field (Service_Interest__c)")
+
+
 @pytest.mark.metadata
-def test_get_lead_field_metadata(metadata_service):
-    """Lead.Service_Interest__c exists and is a multi-select picklist (org-specific)."""
-    field = metadata_service.get_field("Lead", "Service_Interest__c")
+def test_get_lead_field_metadata(service_interest):
+    """Lead.Service_Interest__c is a multi-select picklist (org-specific)."""
+    field = service_interest
     assert field["name"] == "Service_Interest__c"
     assert field["type"] == "multipicklist"
 
 
 @pytest.mark.metadata
-def test_get_lead_service_interest_values(metadata_service):
+def test_get_lead_service_interest_values(service_interest):
     """Service Interest offers AI, Data, SAP, Salesforce, QE and Cloud (org-specific)."""
-    values = metadata_service.get_picklist_values("Lead", "Service_Interest__c")
+    values = [v["value"] for v in service_interest.get("picklistValues", []) if v.get("active")]
     assert {"AI", "Data", "SAP", "Salesforce", "QE", "Cloud"} <= set(values)
 
 

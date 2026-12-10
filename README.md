@@ -43,36 +43,40 @@ need an app in your Salesforce org (sandbox recommended):
 > The client credentials flow only works with the My Domain URL, not with
 > `login.salesforce.com` or `test.salesforce.com`.
 
-**Org-specific tests:** the Lead stage-gate, Lead automation, Service
-Interest and end-to-end tests follow this org's custom setup (validation
-rules per Lead status, `Lead_Stage_History__c`, `Pursuit__c`, LeadTrigger,
-PursuitOpportunityTrigger). On an org without them those checks skip or
-need adjusting; the standard-object tests run on any org.
+**Works on any org:** the Lead lifecycle and end-to-end tests read the
+org's own lead process (its statuses, default and converted status, and the
+fields the test user can see), so they run on any org. Checks for one org's
+custom setup (stage-gate validation rules, `Lead_Stage_History__c`,
+`Pursuit__c`, LeadTrigger, PursuitOpportunityTrigger, the Service Interest
+field) run where that setup exists and skip, with the reason, elsewhere.
 
 ## What is tested
 
 | Module | Tests | Covers |
 |---|---|---|
 | Authentication | 6 | Token issue, wrong secret, missing / forged token, API version, daily API limit |
-| Lead | 20 | CRUD, SOQL, required fields, invalid email, unknown field, a stage gate per status, stage history and follow-up task automation |
+| Lead | 26 | CRUD, SOQL, required fields, invalid email, unknown field, the org's status setup and default, every status settable or guarded, conversion to account / contact / opportunity, converted lead is read-only, a stage gate per status, stage history and follow-up task automation |
 | Account | 8 | CRUD, child contacts query, cascade delete, bulk create/delete of 25, all-or-none rollback |
 | Contact | 6 | Linked to account, re-parenting, required fields, invalid email, wrong parent type |
 | Opportunity | 7 | Open / Closed Won / Closed Lost, forecast category, pipeline totals by stage, required fields |
 | Case | 3 | Open for a customer, close (closed date), query escalated |
 | Metadata | 8 | Required fields of standard objects, stage values, custom picklists |
-| End-to-end flows | 1 | Lead → qualified → Account, Contact, Opportunity → Pursuit → Closed Won |
+| End-to-end flows | 1 | Lead → qualified → converted to Account, Contact, Opportunity → Qualification (Pursuit) → Closed Won |
 
 **End-to-end use case** (`tests/integration/test_lead_to_won_deal_e2e.py`):
-a web lead is captured, blocked from "Contacted" without contact details,
-qualified New → Contacted → Nurturing → MQL → SQL → Opportunity (satisfying
-each stage's validation rule), then the account, contact (the duplicate rule
-warns it matches the lead; saved anyway, as in the UI) and opportunity are
-created; Qualification opens a Pursuit and Closed Won hands it over. The run
-page shows the step log.
+a web lead is captured in the org's default status and qualified through
+the org's statuses. Where stages are guarded by validation rules (New →
+Contacted → Nurturing → MQL → SQL → Opportunity) it is first blocked without
+contact details, then given the data each rule demands. The lead is then
+converted, as the Convert button does (SOAP `convertLead`), which creates the
+account, the contact (the deal's contact role) and the opportunity. The
+opportunity moves to Qualification (opening a Pursuit where that automation
+exists) and is Closed Won. The run page shows the step log.
 
 **Test data** is named `TestHub …` and deleted after every test, including
 records the org's triggers create (stage history, pursuits). Helpers:
-`sf_client.query / get_record / create / update / create_many / delete_many`,
+`sf_client.query / get_record / create / update / create_many / delete_many /
+convert_lead`, the `lead_statuses`, `convert_lead` and `qualified_details` fixtures,
 the `records` fixture (`records.create(...)` cleans up automatically), the
 `tag` fixture with `unique_name()`, and `assert_sf_error(response, status,
 errorCode, message, field)`.
