@@ -1,0 +1,197 @@
+"""Test catalog (pytest --collect-only) and validation of run selections."""
+
+import configparser
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from framework.utilities.logger import get_logger
+
+
+logger = get_logger(__name__)
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+TESTS_DIR = PROJECT_ROOT / "tests"
+
+CACHE_TTL_SECONDS = 300
+_cache = {"at": 0.0, "data": None}
+
+MODULE_LABELS = {
+    "lead": "Lead Management",
+    "account": "Account Management",
+    "contact": "Contact Management",
+    "opportunity": "Opportunity Management",
+    "metadata": "Metadata Validation",
+    "authentication": "Authentication",
+    "integration": "Integration",
+}
+
+
+def child_env(extra=None):
+    """Environment for pytest subprocesses."""
+    env = os.environ.copy()
+    # Same import paths as this process (on Vercel, packages live outside
+    # the default path); no bytecode writes on a read-only filesystem.
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(PROJECT_ROOT)] + [p for p in sys.path if p]
+    )
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if extra:
+        env.update(extra)
+    return env
+
+
+def module_label(key):
+    return MODULE_LABELS.get(key, key.replace("_", " ").title())
+
+
+def _module_folders():
+    """Test folders (tests/api/<x>, tests/<x>) even when they hold no tests."""
+    names = []
+    api_dir = TESTS_DIR / "api"
+    for base in (api_dir, TESTS_DIR):
+        if not base.is_dir():
+            continue
+        for d in sorted(base.iterdir()):
+            if (
+                d.is_dir()
+                and not d.name.startswith((".", "_"))
+                and d != api_dir
+                and d.name not in names
+            ):
+                names.append(d.name)
+    return names
+
+
+def available_markers():
+    """Markers declared in pytest.ini -> [{name, description}]."""
+    ini = PROJECT_ROOT / "pytest.ini"
+    parser = configparser.ConfigParser()
+    try:
+        parser.read(ini, encoding="utf-8")
+        raw = parser.get("pytest", "markers", fallback="")
+    except configparser.Error:
+        return []
+    markers = []
+    for line in raw.strip().splitlines():
+        name, _, desc = line.strip().partition(":")
+        name = name.strip()
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            markers.append({"name": name, "description": desc.strip()})
+    return markers
+
+
+def collect(force=False):
+    now = time.monotonic()
+    if (
+        not force
+        and _cache["data"] is not None
+        and now - _cache["at"] < CACHE_TTL_SECONDS
+    ):
+        return _cache["data"]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "catalog.json"
+        proc = subprocess.run(
+            [
+                sys.executable, "-m", "pytest", "tests/",
+                "--collect-only", "-q",
+                "-p", "no:cacheprovider",
+                "-p", "backend.pytest_portal_plugin",
+            ],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=child_env({"PORTAL_COLLECT_OUT": str(out)}),
+        )
+        tests = json.loads(out.read_text("utf-8")) if out.exists() else []
+
+    collection_error = None
+    if proc.returncode not in (0, 5):
+        collection_error = (proc.stdout + "\n" + proc.stderr).strip()[-4000:]
+        logger.error("Test collection reported problems")
+
+    counts = {}
+    for t in tests:
+        counts[t["module"]] = counts.get(t["module"], 0) + 1
+
+    module_keys = _module_folders()
+    for key in counts:
+        if key not in module_keys:
+            module_keys.append(key)
+
+    modules = [
+        {"key": k, "label": module_label(k), "test_count": counts.get(k, 0)}
+        for k in module_keys
+    ]
+    # Modules with tests first, then empty folders (coverage gaps).
+    modules.sort(key=lambda m: (m["test_count"] == 0, m["label"]))
+
+    data = {
+        "tests": tests,
+        "modules": modules,
+        "markers": available_markers(),
+        "collection_error": collection_error,
+    }
+
+    _cache.update(at=now, data=data)
+    return data
+
+
+def build_selection(modules=None, marker=None, nodeids=None):
+    """Validate a run request against the catalog.
+
+    Returns (pytest_args, label, selection_dict). Raises ValueError with a
+    user-facing message on invalid input. Only known test ids, modules and
+    declared markers are accepted, so nothing user-supplied reaches pytest
+    as a raw option.
+    """
+    modules = [m for m in (modules or []) if m]
+    nodeids = [n for n in (nodeids or []) if n]
+    marker = (marker or "").strip() or None
+
+    catalog = collect()
+    tests = catalog["tests"]
+
+    if marker and marker not in {m["name"] for m in catalog["markers"]}:
+        raise ValueError(f"Unknown marker: {marker}")
+
+    if nodeids:
+        known = {t["nodeid"] for t in tests}
+        unknown = [n for n in nodeids if n not in known]
+        if unknown:
+            raise ValueError(f"Unknown test(s): {', '.join(unknown[:3])}")
+        args = list(dict.fromkeys(nodeids))
+        if len(args) == 1:
+            label = next(t["name"] for t in tests if t["nodeid"] == args[0])
+        else:
+            label = f"{len(args)} selected tests"
+
+    elif modules:
+        files = []
+        for m in modules:
+            module_files = sorted({t["file"] for t in tests if t["module"] == m})
+            if not module_files:
+                raise ValueError(f"Module '{module_label(m)}' has no tests yet")
+            files.extend(module_files)
+        args = list(dict.fromkeys(files))
+        label = ", ".join(module_label(m) for m in modules)
+
+    else:
+        if not tests:
+            raise ValueError("No tests found in the suite")
+        args = ["tests/"]
+        label = "Full suite"
+
+    if marker:
+        args += ["-m", marker]
+        label += f" · @{marker}"
+
+    selection = {"modules": modules, "marker": marker, "nodeids": nodeids}
+    return args, label, selection

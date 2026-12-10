@@ -60,6 +60,8 @@ Copy `.env.example` to `.env` and fill it in. Never commit `.env`.
 | `DATABASE_URL` | No locally / auto on Vercel | Postgres URL for run history |
 | `TEST_RUN_TIMEOUT` | No | Seconds per dashboard run (default 270, max ~290) |
 | `CORS_ORIGINS` | No | Only if dashboard and API are on different sites |
+| `PORTAL_PASSWORD` | No | Enables portal sign-in with this password |
+| `PORTAL_SECRET` | No | Key for signing sessions (defaults to the password) |
 
 `SF_USERNAME` and `SF_PRIVATE_KEY_PATH` are not used by the current login
 method. The dashboard has its own optional `frontend/.env` (see
@@ -101,19 +103,44 @@ Without `DATABASE_URL` everything works except Execution History. To use the
 hosted database locally, add its URL to `.env`
 (`vercel env pull .env.local` downloads it, then copy `DATABASE_URL`).
 
-## 4. API
+## 4. Portal Features
+
+- **Dashboard** - pass rate, run success rate, average run time, results per
+  run and duration charts, module health, failing/flaky tests, slowest tests
+- **Test Runs** - full history with status filter and pagination; run
+  detail with per-test outcome, failure message, traceback and captured
+  output, console log, re-run / re-run failed, export to JUnit XML, CSV, JSON
+- **Test Cases** - catalog discovered from `tests/` (pytest collection),
+  grouped by module, with tags, last result, last-10 history, pass rate,
+  average time and flaky detection; run one test, a selection or a module
+- **Run scopes** - full suite, selected modules, selected tests, optionally
+  filtered by a pytest marker (`@smoke`, `@regression`, ...). Only one run
+  executes at a time
+- **Environment** - Salesforce, database, runtime and access status
+- Light and dark themes, keyboard accessible, responsive down to phones
+- Optional password sign-in (`PORTAL_PASSWORD`)
+
+## 5. API
+
+Interactive docs: `/api/docs`
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/health` | Backend, database and Salesforce-config status |
-| POST | `/api/tests/run-all` | Run the whole pytest suite and save the result |
-| GET | `/api/runs?limit=20` | Recent runs (from the database) |
+| GET | `/api/health` | Backend, database and Salesforce-config status (public) |
+| GET | `/api/auth/session` | Whether sign-in is enabled / the caller is signed in |
+| POST | `/api/auth/login`, `/api/auth/logout` | Portal sign-in (when `PORTAL_PASSWORD` is set) |
+| GET | `/api/config` | Environment details (no secrets) |
+| GET | `/api/tests` | Test catalog with per-test history and stats |
+| POST | `/api/runs` | Start a run: `{"modules": [], "nodeids": [], "marker": null}` |
+| GET | `/api/runs?limit&offset&status` | Run history |
 | GET | `/api/runs/{id}` | One run with per-test results and output |
+| GET | `/api/runs/{id}/junit.xml` | JUnit XML export for CI tools |
+| GET | `/api/stats?window=30` | Dashboard aggregates and trend |
 
-Runs are stored in two tables, created automatically on first use:
-`test_runs` (one row per run) and `test_results` (one row per test).
+Runs are stored in `test_runs` and `test_results`; tables and later column
+additions are created automatically on first use.
 
-## 5. Deploy (Vercel)
+## 6. Deploy (Vercel)
 
 One Vercel project (`salesforce-automation`, team `prolifics-si-team`)
 serves both the dashboard and the API. The database is a Neon Postgres
@@ -142,7 +169,7 @@ command line or CI.
 
 - Never commit `.env`, `.env.local`, Salesforce credentials, access tokens
   or private keys (all are in `.gitignore` and `.vercelignore`).
-- The live dashboard has no login: anyone with the URL can view run history
-  and start a test run against the configured org. Use a sandbox org, and
-  enable Vercel Deployment Protection or add authentication before pointing
-  it at production data.
+- Without `PORTAL_PASSWORD`, anyone with the URL can view run history and
+  start a test run against the configured org. Set it (Vercel > Project >
+  Settings > Environment Variables, then redeploy) before sharing the link,
+  and prefer a sandbox org.

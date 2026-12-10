@@ -1,0 +1,66 @@
+// The API is served from the same site at /api (Vercel function in
+// production, Vite proxy to FastAPI in local dev). Set VITE_API_BASE_URL
+// only to use an API hosted elsewhere.
+const BASE = (import.meta.env.VITE_API_BASE_URL || '') + '/api'
+
+export class ApiError extends Error {
+  constructor(message, status) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function request(path, { method = 'GET', body, signal } = {}) {
+  let response
+  try {
+    response = await fetch(`${BASE}${path}`, {
+      method,
+      signal,
+      credentials: 'include',
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    })
+  } catch (error) {
+    if (error.name === 'AbortError') throw error
+    throw new ApiError('Cannot reach the API. Check your connection.', 0)
+  }
+
+  if (response.status === 401 && !path.startsWith('/auth/')) {
+    window.dispatchEvent(new Event('portal:unauthorized'))
+  }
+
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`
+    try {
+      const data = await response.json()
+      if (data?.detail) {
+        detail = typeof data.detail === 'string'
+          ? data.detail
+          : data.detail.map(d => d.msg).join('; ')
+      }
+    } catch {
+      // not JSON
+    }
+    throw new ApiError(detail, response.status)
+  }
+
+  return response.json()
+}
+
+export const api = {
+  health: () => request('/health'),
+  session: () => request('/auth/session'),
+  login: password => request('/auth/login', { method: 'POST', body: { password } }),
+  logout: () => request('/auth/logout', { method: 'POST' }),
+  config: () => request('/config'),
+  stats: (window = 30) => request(`/stats?window=${window}`),
+  tests: ({ refresh = false } = {}) => request(`/tests${refresh ? '?refresh=true' : ''}`),
+  runs: ({ limit = 20, offset = 0, status } = {}) => {
+    const q = new URLSearchParams({ limit, offset })
+    if (status) q.set('status', status)
+    return request(`/runs?${q}`)
+  },
+  run: id => request(`/runs/${id}`),
+  createRun: selection => request('/runs', { method: 'POST', body: selection }),
+  junitUrl: id => `${BASE}/runs/${id}/junit.xml`,
+}

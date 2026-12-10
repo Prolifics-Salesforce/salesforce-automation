@@ -1,10 +1,10 @@
-"""Postgres storage for test-run history.
+"""Postgres storage for test runs, per-test results and statistics.
 
-Uses the DATABASE_URL (or POSTGRES_URL) env var that the Vercel Neon
-integration injects. When neither is set, history is disabled and the
-API keeps working without a database.
+Uses DATABASE_URL (or POSTGRES_URL), which the Vercel Neon integration
+injects. Without it, history is disabled and the API still works.
 """
 
+import json
 import os
 from contextlib import contextmanager
 
@@ -14,6 +14,12 @@ from framework.utilities.logger import get_logger
 logger = get_logger(__name__)
 
 _schema_ready = False
+
+# A run is "active" while its row says running; rows older than this are
+# treated as aborted (e.g. the serverless function was killed).
+STALE_RUN_MINUTES = 10
+
+RUN_LOCK_KEY = 4815162342
 
 
 def database_url():
@@ -61,6 +67,11 @@ CREATE TABLE IF NOT EXISTS test_runs (
     errors        TEXT
 );
 
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS scope_label TEXT;
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS selection   JSONB;
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS trigger     TEXT;
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS environment TEXT;
+
 CREATE TABLE IF NOT EXISTS test_results (
     id          SERIAL PRIMARY KEY,
     run_id      INTEGER NOT NULL REFERENCES test_runs(id) ON DELETE CASCADE,
@@ -72,8 +83,22 @@ CREATE TABLE IF NOT EXISTS test_results (
     message     TEXT
 );
 
-CREATE INDEX IF NOT EXISTS idx_test_results_run_id
-    ON test_results(run_id);
+ALTER TABLE test_results ADD COLUMN IF NOT EXISTS details TEXT;
+ALTER TABLE test_results ADD COLUMN IF NOT EXISTS file    TEXT;
+ALTER TABLE test_results ADD COLUMN IF NOT EXISTS markers TEXT[];
+
+CREATE INDEX IF NOT EXISTS idx_test_results_run_id ON test_results(run_id);
+CREATE INDEX IF NOT EXISTS idx_test_results_nodeid ON test_results(nodeid);
+CREATE INDEX IF NOT EXISTS idx_test_runs_status    ON test_runs(status);
+
+-- Early rows used JUnit-style ids (tests.api.x.test_y::t); align them with
+-- pytest node ids (tests/api/x/test_y.py::t) so history joins up.
+UPDATE test_results
+SET nodeid = replace(split_part(nodeid, '::', 1), '.', '/') || '.py::'
+             || split_part(nodeid, '::', 2)
+WHERE nodeid NOT LIKE '%.py::%' AND nodeid LIKE '%::%';
+
+UPDATE test_runs SET scope_label = 'Full suite' WHERE scope_label IS NULL;
 """
 
 
@@ -88,7 +113,7 @@ def ensure_schema():
 
 
 def check_connection():
-    """Return True/False for a live DB, None when no DB is configured."""
+    """True/False for a live DB, None when no DB is configured."""
     if not is_enabled():
         return None
     try:
@@ -101,110 +126,282 @@ def check_connection():
         return False
 
 
-def save_run(run):
-    """Persist a run and its per-test results. Returns the new run id."""
-    if not is_enabled():
-        return None
+def _expire_stale(conn):
+    conn.execute(
+        """
+        UPDATE test_runs
+        SET status = 'aborted',
+            finished_at = COALESCE(finished_at, now()),
+            errors = COALESCE(errors, 'Run did not finish (timed out or was interrupted).')
+        WHERE status = 'running'
+          AND started_at < now() - make_interval(mins => %s)
+        """,
+        (STALE_RUN_MINUTES,),
+    )
 
+
+class RunInProgress(Exception):
+    def __init__(self, run_id):
+        super().__init__(f"Run #{run_id} is still in progress")
+        self.run_id = run_id
+
+
+def start_run(scope_label, selection, trigger, environment):
+    """Insert a 'running' row; refuses when another run is active."""
     ensure_schema()
-
     with _connect() as conn:
+        # Serialise concurrent starts across serverless instances.
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (RUN_LOCK_KEY,))
+        _expire_stale(conn)
+        active = conn.execute(
+            "SELECT id FROM test_runs WHERE status = 'running' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if active:
+            raise RunInProgress(active["id"])
         row = conn.execute(
             """
-            INSERT INTO test_runs (
-                started_at, finished_at, duration_ms, status, return_code,
-                total, passed, failed, skipped, errors_count, output, errors
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO test_runs (status, scope_label, selection, trigger, environment)
+            VALUES ('running', %s, %s, %s, %s)
             RETURNING id
             """,
-            (
-                run["started_at"],
-                run["finished_at"],
-                run["duration_ms"],
-                run["status"],
-                run["return_code"],
-                run["summary"]["total"],
-                run["summary"]["passed"],
-                run["summary"]["failed"],
-                run["summary"]["skipped"],
-                run["summary"]["errors"],
-                run["output"],
-                run["errors"],
-            ),
+            (scope_label, json.dumps(selection), trigger, environment),
         ).fetchone()
+        return row["id"]
 
-        run_id = row["id"]
 
+def finish_run(run_id, run):
+    with _connect() as conn:
+        conn.execute(
+            """
+            UPDATE test_runs SET
+                started_at = %s, finished_at = %s, duration_ms = %s,
+                status = %s, return_code = %s,
+                total = %s, passed = %s, failed = %s, skipped = %s,
+                errors_count = %s, output = %s, errors = %s
+            WHERE id = %s
+            """,
+            (
+                run["started_at"], run["finished_at"], run["duration_ms"],
+                run["status"], run["return_code"],
+                run["summary"]["total"], run["summary"]["passed"],
+                run["summary"]["failed"], run["summary"]["skipped"],
+                run["summary"]["errors"], run["output"], run["errors"],
+                run_id,
+            ),
+        )
         if run["tests"]:
             with conn.cursor() as cur:
                 cur.executemany(
                     """
                     INSERT INTO test_results (
-                        run_id, nodeid, module, name, outcome,
-                        duration_s, message
+                        run_id, nodeid, module, name, outcome, duration_s,
+                        message, details, file, markers
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
                         (
-                            run_id,
-                            t["nodeid"],
-                            t["module"],
-                            t["name"],
-                            t["outcome"],
-                            t["duration_s"],
-                            t["message"],
+                            run_id, t["nodeid"], t.get("module"), t["name"],
+                            t["outcome"], t.get("duration_s"), t.get("message"),
+                            t.get("details"), t.get("file"), t.get("markers") or [],
                         )
                         for t in run["tests"]
                     ],
                 )
 
-    return run_id
 
-
-def list_runs(limit=20):
-    if not is_enabled():
-        return []
-
-    ensure_schema()
-
+def fail_run(run_id, message):
+    """Mark a run as errored when the runner itself crashed."""
     with _connect() as conn:
-        return conn.execute(
+        conn.execute(
             """
-            SELECT id, started_at, finished_at, duration_ms, status,
-                   return_code, total, passed, failed, skipped, errors_count
-            FROM test_runs
-            ORDER BY id DESC
-            LIMIT %s
+            UPDATE test_runs
+            SET status = 'error', finished_at = now(), errors = %s
+            WHERE id = %s
             """,
-            (limit,),
+            (message[:4000], run_id),
+        )
+
+
+RUN_COLUMNS = """
+    id, started_at, finished_at, duration_ms, status, return_code,
+    total, passed, failed, skipped, errors_count, scope_label, trigger,
+    environment
+"""
+
+RUN_STATUSES = {"running", "passed", "failed", "error", "timeout",
+                "no_tests", "aborted"}
+
+
+def list_runs(limit=20, offset=0, status=None):
+    if not is_enabled():
+        return [], 0
+    ensure_schema()
+    where, params = "", []
+    if status:
+        where, params = "WHERE status = %s", [status]
+    with _connect() as conn:
+        _expire_stale(conn)
+        total = conn.execute(
+            f"SELECT count(*) AS n FROM test_runs {where}", params
+        ).fetchone()["n"]
+        rows = conn.execute(
+            f"SELECT {RUN_COLUMNS} FROM test_runs {where} "
+            "ORDER BY id DESC LIMIT %s OFFSET %s",
+            params + [limit, offset],
         ).fetchall()
+    return rows, total
 
 
 def get_run(run_id):
     if not is_enabled():
         return None
-
     ensure_schema()
-
     with _connect() as conn:
+        _expire_stale(conn)
         run = conn.execute(
-            "SELECT * FROM test_runs WHERE id = %s",
+            f"SELECT {RUN_COLUMNS}, selection, output, errors "
+            "FROM test_runs WHERE id = %s",
             (run_id,),
         ).fetchone()
-
         if not run:
             return None
-
         run["tests"] = conn.execute(
             """
-            SELECT nodeid, module, name, outcome, duration_s, message
-            FROM test_results
-            WHERE run_id = %s
-            ORDER BY id
+            SELECT nodeid, module, file, name, outcome, duration_s,
+                   message, details, markers
+            FROM test_results WHERE run_id = %s ORDER BY id
             """,
             (run_id,),
         ).fetchall()
-
+        prev = conn.execute(
+            "SELECT max(id) AS id FROM test_runs WHERE id < %s",
+            (run_id,),
+        ).fetchone()["id"]
+        nxt = conn.execute(
+            "SELECT min(id) AS id FROM test_runs WHERE id > %s",
+            (run_id,),
+        ).fetchone()["id"]
+        run["previous_id"], run["next_id"] = prev, nxt
         return run
+
+
+_COMPLETED = "status NOT IN ('running', 'aborted')"
+
+
+def dashboard_stats(window=30):
+    """Aggregates over the last `window` completed runs."""
+    if not is_enabled():
+        return None
+    ensure_schema()
+    with _connect() as conn:
+        _expire_stale(conn)
+        totals = conn.execute(
+            f"""
+            SELECT count(*) AS total_runs,
+                   count(*) FILTER (WHERE started_at > now() - interval '7 days') AS runs_7d,
+                   count(*) FILTER (WHERE status = 'running') AS running
+            FROM test_runs
+            """
+        ).fetchone()
+
+        agg = conn.execute(
+            f"""
+            WITH recent AS (
+                SELECT * FROM test_runs WHERE {_COMPLETED}
+                ORDER BY id DESC LIMIT %s
+            )
+            SELECT count(*) AS runs,
+                   COALESCE(sum(passed), 0) AS passed,
+                   COALESCE(sum(failed + errors_count), 0) AS failed,
+                   COALESCE(sum(skipped), 0) AS skipped,
+                   count(*) FILTER (WHERE status = 'passed') AS passed_runs,
+                   avg(duration_ms)::int AS avg_duration_ms
+            FROM recent
+            """,
+            (window,),
+        ).fetchone()
+
+        trend = conn.execute(
+            f"""
+            SELECT * FROM (
+                SELECT id, started_at, status, passed, failed, skipped,
+                       errors_count, total, duration_ms, scope_label
+                FROM test_runs WHERE {_COMPLETED}
+                ORDER BY id DESC LIMIT %s
+            ) t ORDER BY id ASC
+            """,
+            (window,),
+        ).fetchall()
+
+        last_run = conn.execute(
+            f"SELECT {RUN_COLUMNS} FROM test_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+
+    executed = agg["passed"] + agg["failed"]
+    return {
+        "window": window,
+        "total_runs": totals["total_runs"],
+        "runs_7d": totals["runs_7d"],
+        "running": totals["running"],
+        "runs_in_window": agg["runs"],
+        "pass_rate": round(100 * agg["passed"] / executed, 1) if executed else None,
+        "run_success_rate": (
+            round(100 * agg["passed_runs"] / agg["runs"], 1) if agg["runs"] else None
+        ),
+        "avg_duration_ms": agg["avg_duration_ms"],
+        "trend": trend,
+        "last_run": last_run,
+    }
+
+
+def test_stats(window=30):
+    """Per-test history over the last `window` completed runs, keyed by nodeid."""
+    if not is_enabled():
+        return {}
+    ensure_schema()
+    with _connect() as conn:
+        rows = conn.execute(
+            f"""
+            WITH recent AS (
+                SELECT id FROM test_runs WHERE {_COMPLETED}
+                ORDER BY id DESC LIMIT %s
+            )
+            SELECT r.nodeid,
+                   max(r.module) AS module,
+                   max(r.name) AS name,
+                   count(*) AS runs,
+                   count(*) FILTER (WHERE r.outcome = 'passed') AS passed,
+                   count(*) FILTER (WHERE r.outcome IN ('failed', 'error')) AS failed,
+                   count(*) FILTER (WHERE r.outcome = 'skipped') AS skipped,
+                   avg(r.duration_s) AS avg_duration_s,
+                   max(r.run_id) AS last_run_id,
+                   (array_agg(r.outcome ORDER BY r.run_id DESC))[1] AS last_outcome,
+                   (array_agg(r.message ORDER BY r.run_id DESC))[1] AS last_message,
+                   array_agg(r.outcome ORDER BY r.run_id ASC) AS outcomes
+            FROM test_results r
+            JOIN recent ON recent.id = r.run_id
+            GROUP BY r.nodeid
+            """,
+            (window,),
+        ).fetchall()
+
+    stats = {}
+    for row in rows:
+        all_outcomes = row.pop("outcomes")
+        # Setup/collection errors are environment problems (e.g. missing
+        # credentials), not test flakiness, so only pass/fail counts here.
+        executed_outcomes = [o for o in all_outcomes if o in ("passed", "failed")]
+        # Flaky = result flips between pass and fail at least twice in the
+        # window (a single fix or a single regression is not flakiness).
+        flips = sum(
+            1 for a, b in zip(executed_outcomes, executed_outcomes[1:])
+            if (a == "passed") != (b == "passed")
+        )
+        executed = row["passed"] + row["failed"]
+        row["pass_rate"] = round(100 * row["passed"] / executed, 1) if executed else None
+        row["flaky"] = flips >= 2
+        row["flips"] = flips
+        row["history"] = all_outcomes[-10:]
+        stats[row["nodeid"]] = row
+    return stats

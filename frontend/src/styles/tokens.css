@@ -1,0 +1,119 @@
+/* ------------------------------------------------------------------
+   SF TestHub design tokens - solid colors only (no gradients/shadows
+   used for decoration). Light is the default; dark is selected via
+   [data-theme="dark"] on <html>.
+------------------------------------------------------------------- */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg: #F3F5F8;
+  --surface: #FFFFFF;
+  --surface-2: #F8FAFC;
+  --surface-hover: #F1F4F8;
+  --surface-selected: #EAF1FE;
+  --border: #E2E7EE;
+  --border-strong: #CBD3DE;
+
+  /* Text */
+  --text: #111827;
+  --text-2: #4B5563;
+  --text-3: #6B7280;
+  --text-inverse: #FFFFFF;
+
+  /* Brand */
+  --primary: #1D4ED8;
+  --primary-hover: #1E40AF;
+  --primary-text: #FFFFFF;
+  --primary-soft: #E6EEFD;
+  --primary-soft-text: #1E40AF;
+  --focus: #2563EB;
+
+  /* Sidebar (solid) */
+  --sidebar: #0F172A;
+  --sidebar-border: #1E293B;
+  --sidebar-text: #CBD5E1;
+  --sidebar-text-muted: #7C8BA1;
+  --sidebar-active: #1E293B;
+  --sidebar-active-text: #FFFFFF;
+  --sidebar-accent: #3B82F6;
+
+  /* Status - badge fills (solid tints) and text */
+  --passed-bg: #E6F4EA;  --passed-text: #146C2E;
+  --failed-bg: #FCE8E8;  --failed-text: #A61B1B;
+  --error-bg: #FDEDE4;   --error-text: #9A3A0B;
+  --skipped-bg: #FDF3D8; --skipped-text: #805300;
+  --running-bg: #E3ECFC; --running-text: #1A4FB0;
+  --neutral-bg: #EEF1F5; --neutral-text: #4B5563;
+
+  /* Status - chart marks (dataviz status palette) */
+  --mark-passed: #0AAC23;
+  --mark-failed: #DC3C3D;
+  --mark-error: #F18A59;
+  --mark-skipped: #FBB315;
+  --mark-series: #257DE0;
+  --mark-empty: #E5E9EF;
+
+  /* Chart chrome */
+  --grid: #EDF0F4;
+  --axis: #CBD3DE;
+
+  /* Shape */
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 10px;
+
+  /* Type */
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0B0F17;
+  --surface: #131A24;
+  --surface-2: #18202C;
+  --surface-hover: #1B2431;
+  --surface-selected: #17284A;
+  --border: #243042;
+  --border-strong: #33415A;
+
+  --text: #E7ECF3;
+  --text-2: #A9B4C4;
+  --text-3: #8592A6;
+  --text-inverse: #0B0F17;
+
+  --primary: #3B82F6;
+  --primary-hover: #60A5FA;
+  --primary-text: #FFFFFF;
+  --primary-soft: #172A4D;
+  --primary-soft-text: #93BBFB;
+  --focus: #60A5FA;
+
+  --sidebar: #070A10;
+  --sidebar-border: #161D29;
+  --sidebar-text: #B6C2D3;
+  --sidebar-text-muted: #6E7B90;
+  --sidebar-active: #172033;
+  --sidebar-active-text: #FFFFFF;
+  --sidebar-accent: #60A5FA;
+
+  --passed-bg: #10301C;  --passed-text: #6EDC88;
+  --failed-bg: #3A1517;  --failed-text: #F79A9A;
+  --error-bg: #3A2012;   --error-text: #F6B086;
+  --skipped-bg: #362A0C; --skipped-text: #F5CD62;
+  --running-bg: #14274A; --running-text: #93BBFB;
+  --neutral-bg: #1E2633; --neutral-text: #AAB4C3;
+
+  --mark-passed: #0AAC23;
+  --mark-failed: #DC3C3D;
+  --mark-error: #F18A59;
+  --mark-skipped: #FBB315;
+  --mark-series: #338CED;
+  --mark-empty: #243042;
+
+  --grid: #1C2533;
+  --axis: #33415A;
+}

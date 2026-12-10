@@ -23,6 +23,10 @@ ENV_FILE = PROJECT_ROOT / ".env"
 
 load_dotenv(ENV_FILE)
 
+# Optional: values from `vercel env pull .env.local` (e.g. DATABASE_URL)
+# for local development; never overrides .env or real env vars.
+load_dotenv(PROJECT_ROOT / ".env.local")
+
 
 # --------------------------------------------------
 # Configuration Manager

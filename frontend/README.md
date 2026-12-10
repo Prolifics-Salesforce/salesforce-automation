@@ -1,8 +1,8 @@
 # SF TestHub - Dashboard
 
-React (Vite) dashboard for the Salesforce test automation framework.
-It shows backend/database status, runs the full test suite, shows per-test
-results and the execution history stored in the database.
+React (Vite) test portal for the Salesforce test automation framework:
+dashboard with trends, run history and run details, test catalog with
+per-test history, targeted runs, exports, light/dark themes.
 
 See the main [README](../README.md) for setup, environment variables and
 deployment.
@@ -26,9 +26,18 @@ API calls go to `/api` on the same site, so no configuration is needed
 locally or on Vercel. To use an API hosted elsewhere, create `.env` from
 `.env.example` and set `VITE_API_BASE_URL` (build-time variable).
 
-## Files
+## Structure
 
-    src/App.jsx           Dashboard UI
-    src/App.css           Styles
-    src/services/api.js   API client (health, run tests, run history)
-    vite.config.js        Dev-server proxy for /api
+    src/App.jsx                 Router and sign-in gate
+    src/main.jsx                Entry point (applies saved theme)
+    src/context/PortalContext   App state: health, session, active run, toasts, theme
+    src/lib/api.js              API client
+    src/lib/format.js           Date, duration, CSV and download helpers
+    src/lib/status.js           Run/test status definitions and chart series
+    src/components/             Layout, run dialog, charts, badges, shared UI
+    src/pages/                  Dashboard, Runs, RunDetail, Tests, Settings, Login
+    src/styles/tokens.css       Design tokens (solid colors, light + dark)
+    src/styles/app.css          Component styles
+
+Routes: `/`, `/runs`, `/runs/:id`, `/tests`, `/settings`. On Vercel, all
+non-API paths fall back to `index.html` (see `vercel.json`).

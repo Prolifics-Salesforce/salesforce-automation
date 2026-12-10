@@ -1,0 +1,59 @@
+import { useState } from 'react'
+import { Check, Loader, LogIn } from 'lucide-react'
+import { usePortal } from '../context/PortalContext'
+import { api } from '../lib/api'
+import { Alert } from '../components/ui'
+
+export default function Login() {
+  const { refreshSession, refreshHealth, bumpData } = usePortal()
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function submit(e) {
+    e.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      await api.login(password)
+      await refreshSession()
+      refreshHealth()
+      bumpData()
+    } catch (err) {
+      setError(err.status === 401 ? 'Incorrect password.' : err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="login-page">
+      <div className="card login-card">
+        <div className="brand">
+          <span className="brand-mark"><Check size={18} color="#FFFFFF" strokeWidth={3} aria-hidden="true" /></span>
+          <span>SF TestHub</span>
+        </div>
+        <h1>Sign in</h1>
+        <p>Enter the portal password to continue.</p>
+        {error && <Alert tone="danger">{error}</Alert>}
+        <form onSubmit={submit}>
+          <label className="field">
+            Password
+            <input
+              className="input"
+              type="password"
+              autoComplete="current-password"
+              autoFocus
+              required
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+            />
+          </label>
+          <button className="btn primary" type="submit" disabled={busy || !password}>
+            {busy ? <Loader size={15} className="spin" /> : <LogIn size={15} />} Sign in
+          </button>
+        </form>
+      </div>
+    </div>
+  )
+}
