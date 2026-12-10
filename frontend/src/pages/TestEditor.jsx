@@ -131,7 +131,7 @@ export default function TestEditor() {
   const editing = !!id
   const navigate = useNavigate()
   const { session, notify, openRunDialog, activeRun, health } = usePortal()
-  const isAdmin = !!session?.is_admin
+  const canWrite = !!(session?.browser_tests && session?.can_manage)
   const catalog = useData(Q.tests())
   const existing = useData(editing ? Q.customTest(id) : ['custom-test:new', async () => null])
 
@@ -161,12 +161,12 @@ export default function TestEditor() {
   // Live syntax check (debounced).
   const content = form?.content
   useEffect(() => {
-    if (!isAdmin || content == null) return undefined
+    if (!canWrite || content == null) return undefined
     const t = setTimeout(() => {
       api.analyseTest(content).then(setAnalysis).catch(() => {})
     }, 500)
     return () => clearTimeout(t)
-  }, [content, isAdmin])
+  }, [content, canWrite])
 
   const set = key => value => setForm(f => ({ ...f, [key]: value }))
 
@@ -242,13 +242,14 @@ export default function TestEditor() {
     </nav>
   )
 
-  if (session && !isAdmin) {
+  if (session && !canWrite) {
     return (
       <>
         {crumbs}
         <Card>
-          <EmptyState icon={Lock} title="Admin access required" action={<Link className="btn" to="/settings">Go to Settings to sign in</Link>}>
-            Tests run as code on the server, so only admins can write or change them.
+          <EmptyState icon={Lock} title="Writing tests in the browser is turned off" action={<Link className="btn" to="/tests">Back to test cases</Link>}>
+            Tests run as code on the server, so they are added to the repository instead:
+            a <code>test_*.py</code> file under <code>tests/api/&lt;module&gt;/</code>, then deploy.
           </EmptyState>
         </Card>
       </>

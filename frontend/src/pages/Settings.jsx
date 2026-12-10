@@ -193,7 +193,7 @@ function AdminSignIn() {
   )
 }
 
-function ConnectionRow({ c, isAdmin, onEdit, onChanged }) {
+function ConnectionRow({ c, canManage, onEdit, onChanged }) {
   const { notify } = usePortal()
   const [busy, setBusy] = useState('')
   const [result, setResult] = useState(null)
@@ -235,7 +235,7 @@ function ConnectionRow({ c, isAdmin, onEdit, onChanged }) {
         <button className="btn sm" onClick={() => act('check', () => api.checkConnection(c.id))} disabled={!!busy}>
           {busy === 'check' ? <Loader size={13} className="spin" /> : <Plug size={13} />} Test
         </button>
-        {isAdmin && c.editable && (
+        {canManage && c.editable && (
           <>
             {!c.is_default && (
               <button className="btn sm ghost" onClick={() => act('default', () => api.defaultConnection(c.id), `${c.name} is now the default`)} disabled={!!busy} title="Make default">
@@ -265,7 +265,7 @@ export default function Settings() {
   const conns = useData(Q.connections())
   const [editing, setEditing] = useState(null) // null | 'new' | connection
   const c = config.data
-  const isAdmin = !!session?.is_admin
+  const canManage = !!session?.can_manage
   const list = conns.data?.connections || []
 
   function refresh() {
@@ -280,9 +280,9 @@ export default function Settings() {
         <div>
           <div className="eyebrow">CONFIGURATION</div>
           <h1>Settings</h1>
-          <p>Salesforce orgs the tests run against, plus server status. Secrets are encrypted and never shown.</p>
+          <p>Salesforce orgs the tests run against, plus server status. Client secrets are encrypted and never shown again.</p>
         </div>
-        {isAdmin && (
+        {canManage && (
           <div className="actions">
             <button className="btn primary" onClick={() => setEditing('new')} disabled={conns.data?.database_enabled === false}>
               <Plus size={14} /> Add org
@@ -291,13 +291,6 @@ export default function Settings() {
         )}
       </div>
 
-      {session && !session.admin_enabled && (
-        <Alert tone="warning" icon={ShieldAlert}>
-          <strong>Admin access is not set up,</strong> so orgs and tests can’t be managed here yet. Run{' '}
-          <code>scripts\set-admin-password.ps1</code> once (it sets <code>ADMIN_PASSWORD</code> and <code>SETTINGS_KEY</code> on Vercel and redeploys).
-        </Alert>
-      )}
-
       <Card
         className="mb"
         title={<Title icon={Cloud}>Salesforce orgs</Title>}
@@ -305,21 +298,21 @@ export default function Settings() {
         ruled
         flush
       >
-        {session?.admin_enabled && !isAdmin && <AdminSignIn />}
+        {session?.admin_enabled && !canManage && <AdminSignIn />}
         {conns.loading ? <SkeletonRows rows={3} />
           : conns.error ? <div className="card-body"><Alert tone="danger">{conns.error.message}</Alert></div>
           : !list.length ? (
             <EmptyState
               icon={Cloud}
               title="No Salesforce org connected"
-              action={isAdmin && <button className="btn primary" onClick={() => setEditing('new')}><Plus size={14} /> Add org</button>}
+              action={canManage && <button className="btn primary" onClick={() => setEditing('new')}><Plus size={14} /> Add org</button>}
             >
               Add an org with its My Domain URL and Connected App credentials. Until then, tests that call Salesforce report an error.
             </EmptyState>
           ) : (
             <div className="row-list">
               {list.map(item => (
-                <ConnectionRow key={item.id} c={item} isAdmin={isAdmin} onEdit={setEditing} onChanged={refresh} />
+                <ConnectionRow key={item.id} c={item} canManage={canManage} onEdit={setEditing} onChanged={refresh} />
               ))}
             </div>
           )}
@@ -350,11 +343,13 @@ export default function Settings() {
                   ? <span className="badge passed"><ShieldCheck size={13} aria-hidden="true" />Password protected</span>
                   : <span className="badge skipped"><ShieldAlert size={13} aria-hidden="true" />Open to anyone with the link</span>}
               </dd>
-              <dt>Admin</dt>
+              <dt>Managing orgs</dt>
+              <dd>{c.admin_enabled ? 'Admins only' : 'Anyone with the link'}</dd>
+              <dt>Browser test editor</dt>
               <dd>
-                {!c.admin_enabled ? <Check ok={false} badText="Not set up" warn />
-                  : isAdmin ? <Check ok okText="You are signed in as admin" />
-                  : <span className="badge">Enabled</span>}
+                {c.browser_tests
+                  ? <span className="badge">On</span>
+                  : <Check ok okText="Off — no custom code runs on the server" />}
               </dd>
               <dt>Secret encryption</dt>
               <dd>
@@ -362,10 +357,9 @@ export default function Settings() {
                   ? <Check ok okText="Dedicated key (SETTINGS_KEY)" />
                   : <Check ok={false} badText="Fallback key — set SETTINGS_KEY" warn />}
               </dd>
-              <dt>Roles</dt>
+              <dt>Secrets</dt>
               <dd style={{ display: 'block', fontWeight: 400, color: 'var(--ink-2)' }}>
-                <code>PORTAL_PASSWORD</code> (optional) makes everyone sign in to view and run.{' '}
-                <code>ADMIN_PASSWORD</code> lets admins manage orgs and write tests.
+                Client secrets are write-only: they are never shown again, not even here.
               </dd>
             </dl>
           </Card>
@@ -382,7 +376,7 @@ export default function Settings() {
                 />
               </dd>
               <dt>Provider</dt><dd>{c.database.provider || '—'}</dd>
-              <dt>Stores</dt><dd>Runs, results, tracebacks, orgs (encrypted secrets), browser-written tests</dd>
+              <dt>Stores</dt><dd>Runs, results, tracebacks, orgs (encrypted secrets)</dd>
             </dl>
           </Card>
 

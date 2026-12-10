@@ -99,12 +99,15 @@ def require_auth(request: Request):
         raise HTTPException(status_code=401, detail="Sign in required")
 
 
-def require_admin(request: Request):
-    """FastAPI dependency: managing connections and tests."""
+def can_manage(request):
+    """Who may change setup (orgs). Without ADMIN_PASSWORD the portal is
+    open: everyone with access may. With it, only signed-in admins."""
     if not admin_enabled():
-        raise HTTPException(
-            status_code=403,
-            detail="Admin access is not set up. Set ADMIN_PASSWORD on the server.",
-        )
-    if request_role(request) != "admin":
+        return is_authenticated(request)
+    return request_role(request) == "admin"
+
+
+def require_admin(request: Request):
+    """FastAPI dependency: managing connections."""
+    if not can_manage(request):
         raise HTTPException(status_code=403, detail="Admin sign-in required")

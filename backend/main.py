@@ -17,7 +17,7 @@ from framework.utilities.logger import get_logger
 
 logger = get_logger(__name__)
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 app = FastAPI(
     title="SF TestHub API",
@@ -99,11 +99,15 @@ class LoginRequest(BaseModel):
 
 def _session(request, role=None):
     role = role or auth.request_role(request)
+    authenticated = not auth.is_enabled() or role is not None
     return {
         "auth_enabled": auth.is_enabled(),
-        "authenticated": not auth.is_enabled() or role is not None,
+        "authenticated": authenticated,
         "admin_enabled": auth.admin_enabled(),
         "is_admin": auth.admin_enabled() and role == "admin",
+        # Without ADMIN_PASSWORD anyone with access may manage orgs.
+        "can_manage": role == "admin" or (authenticated and not auth.admin_enabled()),
+        "browser_tests": custom_tests.enabled(),
         "role": role,
     }
 
@@ -177,6 +181,7 @@ def get_config():
         },
         "auth_enabled": auth.is_enabled(),
         "admin_enabled": auth.admin_enabled(),
+        "browser_tests": custom_tests.enabled(),
         "settings_key": secretbox.has_dedicated_key(),
         "connections": len(orgs),
     }
@@ -473,8 +478,16 @@ def get_custom_test(test_id: int):
         raise HTTPException(status_code=404, detail=str(exc))
 
 
+def _browser_tests_on():
+    try:
+        custom_tests.require_enabled()
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
 @admin.post("/custom-tests/analyse")
 def analyse_custom_test(body: AnalyseBody):
+    _browser_tests_on()
     try:
         return {"ok": True, **custom_tests.analyse(body.content)}
     except ValueError as exc:
@@ -483,6 +496,7 @@ def analyse_custom_test(body: AnalyseBody):
 
 @admin.post("/custom-tests")
 def create_custom_test(body: CustomTestBody):
+    _browser_tests_on()
     try:
         return custom_tests.create(body.module, body.filename, body.content, body.description)
     except ValueError as exc:
@@ -491,6 +505,7 @@ def create_custom_test(body: CustomTestBody):
 
 @admin.put("/custom-tests/{test_id}")
 def update_custom_test(test_id: int, body: CustomTestBody):
+    _browser_tests_on()
     try:
         return custom_tests.update(test_id, body.module, body.filename, body.content, body.description)
     except ValueError as exc:

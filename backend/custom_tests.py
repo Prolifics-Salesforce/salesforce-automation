@@ -41,6 +41,21 @@ class CustomTestError(ValueError):
     """User-facing validation error."""
 
 
+def enabled():
+    """Writing tests in the browser runs user code on the server, so it is
+    off unless ALLOW_BROWSER_TESTS=1 (and then best combined with
+    ADMIN_PASSWORD). When off, only repository tests are collected and run."""
+    return os.getenv("ALLOW_BROWSER_TESTS", "").strip().lower() in ("1", "true", "yes")
+
+
+def require_enabled():
+    if not enabled():
+        raise PermissionError(
+            "Writing tests in the browser is turned off. Add test files to the "
+            "repository (tests/api/<module>/test_*.py) instead."
+        )
+
+
 # ------------------------------------------------------------ validation
 
 def analyse(content, filename="test_custom.py"):
@@ -190,6 +205,8 @@ def workspace():
     Returns (path, {relative_file: custom_id}). Rebuilt when custom tests
     change; without a database the project directory is used directly.
     """
+    if not enabled():
+        return PROJECT_ROOT, {}
     try:
         signature = _signature()
     except Exception:

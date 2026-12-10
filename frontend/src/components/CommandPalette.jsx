@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
   ArrowRight, FlaskConical, History, LayoutDashboard, Moon, Play, Search,
-  Server, Sun, Boxes, CircleDot, FilePlus,
+  Server, Sun, Boxes, CircleDot,
 } from 'lucide-react'
 import { usePortal } from '../context/PortalContext'
 import { peekQuery } from '../lib/query'
@@ -37,7 +37,6 @@ export default function CommandPalette({ onClose }) {
       { group: 'Go to', icon: History, label: 'Test runs', hint: 'G R', href: '/runs', run: go('/runs') },
       { group: 'Go to', icon: FlaskConical, label: 'Test cases', hint: 'G T', href: '/tests', run: go('/tests') },
       { group: 'Go to', icon: Server, label: 'Settings · Salesforce orgs', hint: 'G E', href: '/settings', run: go('/settings') },
-      { group: 'Actions', icon: FilePlus, label: 'Write a new test…', href: '/tests/new', run: go('/tests/new') },
       canRun && { group: 'Actions', icon: Play, label: 'Run full suite…', hint: 'R', run: () => openRunDialog({ mode: 'all' }) },
       { group: 'Actions', icon: theme === 'dark' ? Sun : Moon, label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, run: toggleTheme },
       ...(canRun ? (catalog?.modules || []).filter(m => m.test_count).map(m => ({

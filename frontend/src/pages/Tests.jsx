@@ -29,7 +29,7 @@ function matchesStatus(t, status) {
 
 export default function Tests() {
   const { openRunDialog, activeRun, health, notify, session } = usePortal()
-  const isAdmin = !!session?.is_admin
+  const canWrite = !!(session?.browser_tests && session?.can_manage)
   const [params, setParams] = useSearchParams()
   const catalog = useData(Q.tests())
   const [selected, setSelected] = useState(() => new Set())
@@ -110,7 +110,7 @@ export default function Tests() {
           <p>Discovered from the repository by pytest collection, with each test’s recent history.</p>
         </div>
         <div className="actions">
-          {isAdmin && (
+          {canWrite && (
             <Link className="btn" to="/tests/new"><FilePlus size={14} /> New test</Link>
           )}
           <button className="btn" onClick={rescan} disabled={rescanning || catalog.loading}>
@@ -156,7 +156,7 @@ export default function Tests() {
         {catalog.loading ? <SkeletonRows rows={6} />
           : !tests.length ? (
             <EmptyState icon={FlaskConical} title="No tests found">
-              Add test files named <code>test_*.py</code> under <code>tests/</code>{isAdmin ? <>, or <Link className="link" to="/tests/new">write one here</Link></> : ''}.
+              Add test files named <code>test_*.py</code> under <code>tests/</code>{canWrite ? <>, or <Link className="link" to="/tests/new">write one here</Link></> : ''}.
             </EmptyState>
           ) : !visible.length ? (
             <EmptyState icon={SearchX} title="No tests match these filters" />
@@ -210,7 +210,7 @@ export default function Tests() {
                         <td className="num">{formatPct(t.pass_rate)}</td>
                         <td className="num">{formatSeconds(t.avg_duration_s)}</td>
                         <td className="num nowrap">
-                          {isAdmin && t.custom_id && (
+                          {canWrite && t.custom_id && (
                             <Link className="btn sm ghost icon" to={`/tests/edit/${t.custom_id}`} aria-label={`Edit ${t.name}`} title="Edit test file" style={{ marginRight: 4 }}>
                               <Pencil size={12} />
                             </Link>
