@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
   ArrowRight, FlaskConical, History, LayoutDashboard, Moon, Play, Search,
-  Server, Sun, Boxes, CircleDot,
+  Server, Sun, Boxes, CircleDot, FilePlus,
 } from 'lucide-react'
 import { usePortal } from '../context/PortalContext'
 import { peekQuery } from '../lib/query'
@@ -18,7 +18,7 @@ function matches(text, query) {
 
 export default function CommandPalette({ onClose }) {
   const navigate = useNavigate()
-  const { openRunDialog, theme, toggleTheme, activeRun, health } = usePortal()
+  const { openRunDialog, theme, toggleTheme, activeRun, health, session } = usePortal()
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
   const ref = useRef(null)
@@ -31,6 +31,7 @@ export default function CommandPalette({ onClose }) {
     const stats = peekQuery('stats:30')
     const canRun = !activeRun && !!health
     const go = to => () => navigate(to)
+    const canWrite = !!(session?.browser_tests && session?.can_manage)
 
     const all = [
       { group: 'Go to', icon: LayoutDashboard, label: 'Dashboard', hint: 'G D', href: '/', run: go('/') },
@@ -38,6 +39,7 @@ export default function CommandPalette({ onClose }) {
       { group: 'Go to', icon: FlaskConical, label: 'Test cases', hint: 'G T', href: '/tests', run: go('/tests') },
       { group: 'Go to', icon: Server, label: 'Settings · Salesforce orgs', hint: 'G E', href: '/settings', run: go('/settings') },
       canRun && { group: 'Actions', icon: Play, label: 'Run full suite…', hint: 'R', run: () => openRunDialog({ mode: 'all' }) },
+      canWrite && { group: 'Actions', icon: FilePlus, label: 'Write a new test…', href: '/tests/new', run: go('/tests/new') },
       { group: 'Actions', icon: theme === 'dark' ? Sun : Moon, label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, run: toggleTheme },
       ...(canRun ? (catalog?.modules || []).filter(m => m.test_count).map(m => ({
         group: 'Actions', icon: Boxes, label: `Run ${m.label}…`, hint: `${m.test_count}`,
@@ -56,7 +58,7 @@ export default function CommandPalette({ onClose }) {
     const q = query.trim()
     if (!q) return all.filter(i => i.group !== 'Tests')
     return all.filter(i => matches(i.search || `${i.label} ${i.group}`, q)).slice(0, 40)
-  }, [query, navigate, openRunDialog, theme, toggleTheme, activeRun, health])
+  }, [query, navigate, openRunDialog, theme, toggleTheme, activeRun, health, session])
 
   const active = Math.min(index, Math.max(items.length - 1, 0))
 

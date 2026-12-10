@@ -109,6 +109,7 @@ Copy `.env.example` to `.env` and fill it in. Never commit `.env`.
 | `TEST_RUN_TIMEOUT` | No | Seconds per dashboard run (default 270, max ~290) |
 | `CORS_ORIGINS` | No | Only if dashboard and API are on different sites |
 | `SETTINGS_KEY` | Recommended (set on Vercel) | Encryption key for org secrets in the database |
+| `ALLOW_BROWSER_TESTS` | No (`1` on Vercel) | Lets the portal write and upload tests |
 
 `SF_USERNAME` and `SF_PRIVATE_KEY_PATH` are not used by the current login
 method. The dashboard has its own optional `frontend/.env` (see
@@ -176,9 +177,11 @@ hosted database locally, add its URL to `.env`
   connection, set a default), encrypted secrets, access, database and
   runtime status, and a step-by-step guide for creating the Salesforce app
 - **Org picker** - each run targets the chosen org; history shows the org
-- **New tests** are added to the repository (`tests/api/<module>/test_*.py`)
-  and deployed; the portal discovers them automatically. The browser test
-  editor is turned off so no custom code can run on the server
+- **Write tests in the browser** - Test cases → New test: code editor with
+  live syntax check, ready-made snippets and `.py` upload. Saved in the
+  database and run like repository tests, with the same fixtures. On when
+  `ALLOW_BROWSER_TESTS=1` (set on Vercel); tests can also be added to the
+  repository (`tests/api/<module>/test_*.py`)
 - **Command menu** (`Ctrl K` or `/`): jump to pages, runs and tests, start
   module runs, switch theme. Shortcuts: `R` run tests, `G` then `D`/`R`/`T`/`E`
   to change page, `←`/`→` between runs on a run page
@@ -186,7 +189,8 @@ hosted database locally, add its URL to `.env`
   and data on hover; data is cached and refreshed in the background
 - Light and dark themes (solid colors), motion that respects the OS
   "reduce motion" setting, keyboard accessible, bottom tab bar on phones
-- No passwords: anyone with the link can view, run tests and manage orgs
+- No passwords: anyone with the link can view, run tests, manage orgs and
+  write tests
 
 ## 5. API
 
@@ -244,9 +248,11 @@ command line or CI.
   and are write-only: the API never returns them.
 - Login URLs must be `https://*.salesforce.com`, so the server only ever
   sends credentials to Salesforce.
-- Only repository tests run; writing tests in the browser is off. Test
-  processes get the selected org's credentials but not the database URL or
-  any other server secret (AWS keys, tokens, passwords).
+- Browser-written tests run as Python on the server, and with no passwords
+  anyone with the link can write one. Test processes get the selected org's
+  credentials but not the database URL or other server secrets (AWS keys,
+  tokens, passwords). To turn the editor off, remove `ALLOW_BROWSER_TESTS`
+  on Vercel and redeploy.
 
 - Never commit `.env`, `.env.local`, Salesforce credentials, access tokens
   or private keys (all are in `.gitignore` and `.vercelignore`).

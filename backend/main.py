@@ -17,7 +17,7 @@ from framework.utilities.logger import get_logger
 
 logger = get_logger(__name__)
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 
 app = FastAPI(
     title="SF TestHub API",
