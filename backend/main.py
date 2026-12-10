@@ -17,7 +17,7 @@ from framework.utilities.logger import get_logger
 
 logger = get_logger(__name__)
 
-APP_VERSION = "2.3.1"
+APP_VERSION = "3.0.0"
 
 app = FastAPI(
     title="SF TestHub API",
@@ -249,7 +249,8 @@ def _execute(body: RunRequest, trigger="Portal"):
             )
 
     try:
-        run = run_tests(args, extra_env=connections.run_env(creds))
+        report = (lambda p: db.update_progress(run_id, p)) if run_id else None
+        run = run_tests(args, extra_env=connections.run_env(creds), on_progress=report)
     except Exception as exc:
         logger.exception("Test runner crashed")
         if run_id:
@@ -312,6 +313,19 @@ def list_runs(limit: int = 20, offset: int = 0, status: Optional[str] = None):
         "offset": offset,
         "runs": [_iso(r) for r in rows],
     }
+
+
+@protected.get("/runs/active")
+def get_active_run():
+    """The run in progress (from any browser), with live per-test progress."""
+    if not db.is_enabled():
+        return {"run": None}
+    try:
+        run = db.active_run()
+    except Exception as exc:
+        logger.exception("Failed to load the active run")
+        raise HTTPException(status_code=503, detail=str(exc))
+    return {"run": _iso(run) if run else None}
 
 
 @protected.get("/runs/{run_id}")

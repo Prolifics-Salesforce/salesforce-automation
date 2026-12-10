@@ -121,6 +121,7 @@ ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS trigger     TEXT;
 ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS environment TEXT;
 ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS connection_id   INTEGER;
 ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS connection_name TEXT;
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS progress        JSONB;
 
 CREATE TABLE IF NOT EXISTS sf_connections (
     id                 SERIAL PRIMARY KEY,
@@ -259,7 +260,8 @@ def finish_run(run_id, run):
                 started_at = %s, finished_at = %s, duration_ms = %s,
                 status = %s, return_code = %s,
                 total = %s, passed = %s, failed = %s, skipped = %s,
-                errors_count = %s, output = %s, errors = %s
+                errors_count = %s, output = %s, errors = %s,
+                progress = NULL
             WHERE id = %s
             """,
             (
@@ -290,6 +292,79 @@ def finish_run(run_id, run):
                         for t in run["tests"]
                     ],
                 )
+
+
+def update_progress(run_id, progress):
+    """Store the live progress of a running run (read by every viewer)."""
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE test_runs SET progress = %s WHERE id = %s AND status = 'running'",
+            (json.dumps(progress), run_id),
+        )
+
+
+def active_run():
+    """The run in progress right now, with its live progress, or None."""
+    if not is_enabled():
+        return None
+    ensure_schema()
+    with _connect() as conn:
+        _expire_stale(conn)
+        return conn.execute(
+            """
+            SELECT id, started_at, scope_label, trigger, connection_name, progress
+            FROM test_runs WHERE status = 'running' ORDER BY id DESC LIMIT 1
+            """
+        ).fetchone()
+
+
+_FAILING = ("failed", "error")
+
+
+def _changes(conn, run_id, tests):
+    """Compare a finished run with the latest earlier run that shared tests."""
+    outcomes = {t["nodeid"]: t["outcome"] for t in tests}
+    if not outcomes:
+        return None
+    earlier = [r["id"] for r in conn.execute(
+        "SELECT id FROM test_runs WHERE id < %s AND status NOT IN ('running', 'aborted') "
+        "ORDER BY id DESC LIMIT 15",
+        (run_id,),
+    ).fetchall()]
+    if not earlier:
+        return None
+    rows = conn.execute(
+        "SELECT run_id, nodeid, outcome FROM test_results "
+        "WHERE run_id = ANY(%s) AND nodeid = ANY(%s)",
+        (earlier, list(outcomes)),
+    ).fetchall()
+    by_run = {}
+    for row in rows:
+        by_run.setdefault(row["run_id"], {})[row["nodeid"]] = row["outcome"]
+    if not by_run:
+        return None
+    # The latest earlier run covering at least half of these tests;
+    # otherwise the one that shares the most.
+    half = len(outcomes) / 2
+    base_id = next((rid for rid in earlier if len(by_run.get(rid, ())) >= half), None)
+    if base_id is None:
+        base_id = max(by_run, key=lambda rid: (len(by_run[rid]), rid))
+    before = by_run[base_id]
+    if len(before) < len(outcomes) / 4:
+        return None  # too little in common to be a meaningful comparison
+    changes = {"base_id": base_id, "shared": len(before), "new_failures": [],
+               "fixed": [], "still_failing": [], "new_tests": []}
+    for nodeid, now in outcomes.items():
+        was = before.get(nodeid)
+        if was is None:
+            changes["new_tests"].append(nodeid)
+        elif now in _FAILING and was not in _FAILING:
+            changes["new_failures"].append(nodeid)
+        elif now == "passed" and was in _FAILING:
+            changes["fixed"].append(nodeid)
+        elif now in _FAILING and was in _FAILING:
+            changes["still_failing"].append(nodeid)
+    return changes
 
 
 def fail_run(run_id, message):
@@ -342,7 +417,7 @@ def get_run(run_id):
     with _connect() as conn:
         _expire_stale(conn)
         run = conn.execute(
-            f"SELECT {RUN_COLUMNS}, selection, output, errors "
+            f"SELECT {RUN_COLUMNS}, selection, output, errors, progress "
             "FROM test_runs WHERE id = %s",
             (run_id,),
         ).fetchone()
@@ -365,6 +440,12 @@ def get_run(run_id):
             (run_id,),
         ).fetchone()["id"]
         run["previous_id"], run["next_id"] = prev, nxt
+        run["changes"] = None
+        if run["status"] not in ("running", "aborted"):
+            try:
+                run["changes"] = _changes(conn, run_id, run["tests"])
+            except Exception:
+                run["changes"] = None
         return run
 
 

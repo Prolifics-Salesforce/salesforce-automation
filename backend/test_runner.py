@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from backend.catalog import child_env
+from backend.pytest_portal_plugin import module_of
 from framework.utilities.logger import get_logger
 
 
@@ -16,6 +17,9 @@ logger = get_logger(__name__)
 # Serverless functions must answer before their time limit, so keep the
 # pytest run below it (Vercel maxDuration is set to 300s in vercel.json).
 DEFAULT_TIMEOUT = int(os.getenv("TEST_RUN_TIMEOUT", "270"))
+
+# How often live progress is read and reported while pytest runs.
+PROGRESS_INTERVAL_S = 1.0
 
 _STATUS_BY_EXIT_CODE = {
     0: "passed",
@@ -37,10 +41,63 @@ def summarise(tests):
     return summary
 
 
-def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None):
+class _Progress:
+    """Reads the plugin's progress lines (JSON per line) incrementally."""
+
+    def __init__(self, path):
+        self.path = path
+        self.offset = 0
+        self.total = None
+        self.current = None
+        self.results = []          # [nodeid, outcome, duration_s]
+        self.counts = {"passed": 0, "failed": 0, "skipped": 0, "error": 0}
+
+    def read(self):
+        """Consume new complete lines; returns True when anything changed."""
+        try:
+            with open(self.path, "rb") as fh:
+                fh.seek(self.offset)
+                chunk = fh.read()
+        except OSError:
+            return False
+        end = chunk.rfind(b"\n")
+        if end < 0:
+            return False
+        self.offset += end + 1
+        for line in chunk[:end].splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            kind = event.get("e")
+            if kind == "collected":
+                self.total = event.get("total")
+            elif kind == "start":
+                self.current = event.get("id")
+            elif kind == "done":
+                outcome = event.get("o") or "error"
+                self.results.append([event.get("id"), outcome, event.get("d")])
+                self.counts[outcome if outcome in self.counts else "error"] += 1
+                if self.current == event.get("id"):
+                    self.current = None
+        return True
+
+    def snapshot(self):
+        return {
+            "total": self.total,
+            "done": len(self.results),
+            "counts": dict(self.counts),
+            "current": self.current,
+            "results": list(self.results),
+        }
+
+
+def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None, on_progress=None):
     """Run pytest with the given (already validated) arguments.
 
-    extra_env: Salesforce credentials of the selected connection.
+    extra_env:   Salesforce credentials of the selected connection.
+    on_progress: called with a progress snapshot (about once a second)
+                 while the tests run, for live views.
     """
     from backend import custom_tests
 
@@ -55,38 +112,60 @@ def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None):
     with tempfile.TemporaryDirectory() as tmp:
 
         results_path = Path(tmp) / "results.json"
+        progress_path = Path(tmp) / "progress.jsonl"
+        progress = _Progress(progress_path)
 
         command = [
             sys.executable, "-m", "pytest",
             *pytest_args,
             "-v",
             "--tb=short",
+            "--color=no",
             "-p", "no:cacheprovider",
             "-p", "backend.pytest_portal_plugin",
         ]
 
-        try:
-            result = subprocess.run(
-                command,
-                cwd=root,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                env=child_env({**(extra_env or {}), "PORTAL_RESULTS_OUT": str(results_path)}),
-            )
-            return_code = result.returncode
-            output = result.stdout
-            errors = result.stderr
-            status = _STATUS_BY_EXIT_CODE.get(return_code, "error")
+        env = child_env({
+            **(extra_env or {}),
+            "PORTAL_RESULTS_OUT": str(results_path),
+            "PORTAL_PROGRESS_OUT": str(progress_path),
+        })
 
-        except subprocess.TimeoutExpired as exc:
-            logger.exception("Pytest execution timed out")
-            return_code = -1
-            output = exc.stdout or ""
-            if isinstance(output, bytes):
-                output = output.decode("utf-8", "replace")
-            errors = f"Test execution exceeded the {timeout}-second limit."
+        # Output goes to files, not pipes, so a chatty run can never block.
+        with open(Path(tmp) / "stdout.txt", "w+", encoding="utf-8", errors="replace") as out_fh, \
+             open(Path(tmp) / "stderr.txt", "w+", encoding="utf-8", errors="replace") as err_fh:
+
+            proc = subprocess.Popen(command, cwd=root, stdout=out_fh, stderr=err_fh, env=env)
+            timed_out = False
+            while True:
+                try:
+                    return_code = proc.wait(timeout=PROGRESS_INTERVAL_S)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if time.monotonic() - t0 > timeout:
+                    proc.kill()
+                    proc.wait()
+                    return_code = -1
+                    timed_out = True
+                    break
+                if on_progress and progress.read():
+                    try:
+                        on_progress(progress.snapshot())
+                    except Exception:
+                        logger.exception("Could not report live progress")
+
+            out_fh.seek(0)
+            output = out_fh.read()
+            err_fh.seek(0)
+            errors = err_fh.read()
+
+        if timed_out:
+            logger.error("Pytest execution timed out after %ss", timeout)
+            errors = (errors + "\n" if errors else "") + f"Test execution exceeded the {timeout}-second limit."
             status = "timeout"
+        else:
+            status = _STATUS_BY_EXIT_CODE.get(return_code, "error")
 
         tests = []
         if results_path.exists():
@@ -94,6 +173,16 @@ def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None):
                 tests = json.loads(results_path.read_text("utf-8"))
             except ValueError:
                 logger.exception("Could not read pytest results file")
+        elif timed_out:
+            # Keep what finished before the limit.
+            progress.read()
+            tests = [
+                {"nodeid": nodeid, "module": module_of(nodeid), "file": nodeid.split("::", 1)[0],
+                 "name": nodeid.split("::")[-1], "class_name": None, "markers": [],
+                 "doc": "", "line": None, "outcome": outcome, "duration_s": d,
+                 "message": None, "details": None}
+                for nodeid, outcome, d in progress.results
+            ]
 
     duration_ms = int((time.monotonic() - t0) * 1000)
 

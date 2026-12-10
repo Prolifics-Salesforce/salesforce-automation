@@ -1,3 +1,4 @@
+import { plain } from './failures'
 // The API is served from the same site at /api (Vercel function in
 // production, Vite proxy to FastAPI in local dev). Set VITE_API_BASE_URL
 // only to use an API hosted elsewhere.
@@ -47,6 +48,18 @@ async function request(path, { method = 'GET', body, signal } = {}) {
   return response.json()
 }
 
+// Runs saved before colour codes were stripped at the source still carry them.
+const cleanRun = run => ({
+  ...run,
+  output: plain(run.output),
+  errors: plain(run.errors),
+  tests: (run.tests || []).map(t => ({ ...t, message: plain(t.message), details: plain(t.details) })),
+})
+const cleanCatalog = data => ({
+  ...data,
+  tests: (data.tests || []).map(t => ({ ...t, last_message: plain(t.last_message) })),
+})
+
 export const api = {
   health: () => request('/health'),
   session: () => request('/auth/session'),
@@ -54,14 +67,15 @@ export const api = {
   logout: () => request('/auth/logout', { method: 'POST' }),
   config: () => request('/config'),
   stats: (window = 30) => request(`/stats?window=${window}`),
-  tests: ({ refresh = false } = {}) => request(`/tests${refresh ? '?refresh=true' : ''}`),
+  tests: ({ refresh = false } = {}) => request(`/tests${refresh ? '?refresh=true' : ''}`).then(cleanCatalog),
   runs: ({ limit = 20, offset = 0, status } = {}) => {
     const q = new URLSearchParams({ limit, offset })
     if (status) q.set('status', status)
     return request(`/runs?${q}`)
   },
-  run: id => request(`/runs/${id}`),
+  run: id => request(`/runs/${id}`).then(cleanRun),
   createRun: selection => request('/runs', { method: 'POST', body: selection }),
+  activeRun: () => request('/runs/active'),
   junitUrl: id => `${BASE}/runs/${id}/junit.xml`,
 
   connections: () => request('/connections'),

@@ -20,6 +20,10 @@ export function PortalProvider({ children }) {
   const [healthLoaded, setHealthLoaded] = useState(false)
   const [session, setSession] = useState(null)
   const [activeRun, setActiveRun] = useState(null)
+  // The run in progress on the server (started here or in any other
+  // browser), with live per-test progress.
+  const [live, setLive] = useState(null)
+  const liveIdRef = useRef(null)
   const [dataVersion, setDataVersion] = useState(0)
   const [toasts, setToasts] = useState([])
   const [runDialog, setRunDialog] = useState({ open: false, preset: null })
@@ -77,6 +81,28 @@ export function PortalProvider({ children }) {
 
   const bumpData = useCallback(() => setDataVersion(v => v + 1), [])
 
+  const pollLive = useCallback(async () => {
+    try {
+      const { run } = await api.activeRun()
+      const previous = liveIdRef.current
+      liveIdRef.current = run?.id ?? null
+      setLive(run)
+      // A run started elsewhere just finished: refresh every view.
+      if (previous && previous !== run?.id && !activeRunRef.current) setDataVersion(v => v + 1)
+    } catch {
+      // Keep the last known state; the next poll retries.
+    }
+  }, [])
+
+  const watching = !!(activeRun || live)
+  useEffect(() => {
+    // Initial check, then fast polling while a run is live, slow otherwise.
+    // eslint-disable-next-line react/set-state-in-effect
+    pollLive()
+    const timer = setInterval(pollLive, watching ? 1500 : 15000)
+    return () => clearInterval(timer)
+  }, [pollLive, watching])
+
   const startRun = useCallback(async (selection, label) => {
     if (activeRunRef.current) return null
     const run = { selection, label, startedAt: Date.now() }
@@ -84,6 +110,7 @@ export function PortalProvider({ children }) {
     setActiveRun(run)
     setRunDialog({ open: false, preset: null })
     bumpData()
+    setTimeout(pollLive, 700)
     try {
       const result = await api.createRun(selection)
       const s = result.status
@@ -104,15 +131,17 @@ export function PortalProvider({ children }) {
     } finally {
       activeRunRef.current = null
       setActiveRun(null)
+      liveIdRef.current = null
+      setLive(null)
       bumpData()
       refreshHealth()
     }
-  }, [bumpData, notify, refreshHealth])
+  }, [bumpData, notify, refreshHealth, pollLive])
 
   const value = useMemo(() => ({
     health, healthLoaded, refreshHealth,
     session, refreshSession, setSession,
-    activeRun, startRun,
+    activeRun, startRun, live,
     dataVersion, bumpData,
     toasts, notify, dismissToast,
     runDialog,
@@ -120,7 +149,7 @@ export function PortalProvider({ children }) {
     closeRunDialog: () => setRunDialog({ open: false, preset: null }),
     theme, toggleTheme: () => setTheme(t => (t === 'dark' ? 'light' : 'dark')),
   }), [
-    health, healthLoaded, refreshHealth, session, refreshSession, activeRun,
+    health, healthLoaded, refreshHealth, session, refreshSession, activeRun, live,
     startRun, dataVersion, bumpData, toasts, notify, dismissToast, runDialog, theme,
   ])
 

@@ -1,63 +1,79 @@
 /* ------------------------------------------------------------------
-   SF TestHub tokens. Solid colours only. Warm paper neutrals, ink-black
-   primary actions, one cobalt accent for focus/selection, and the
-   semantic status set (pass / fail / error / skip / running).
+   SF TestHub tokens. Solid colours only.
+
+   Bone-white working surfaces, near-black ink, one electric cobalt for
+   interaction, and a dark "deck" (the instrument panel at the top of the
+   overview and live runs) that stays dark in both themes. Volt is the
+   deck's signal colour: it only ever means "live".
 ------------------------------------------------------------------- */
 
 :root {
   color-scheme: light;
 
   /* Neutrals */
-  --bg: #F6F6F3;
+  --bg: #F2F1EC;
   --surface: #FFFFFF;
-  --surface-2: #FAFAF8;
-  --sunken: #F0F0EC;
-  --hover: #F2F2EE;
-  --selected: #EEF0FF;
-  --line: #E7E6E0;
-  --line-strong: #D6D5CD;
+  --surface-2: #F8F7F3;
+  --sunken: #EBEAE4;
+  --hover: #F1F0EA;
+  --selected: #E8ECFF;
+  --line: #E2E0D8;
+  --line-strong: #CFCCC1;
 
   /* Ink */
-  --ink: #111110;
-  --ink-2: #52524C;
-  --ink-3: #85857D;
-  --ink-4: #ABABA3;
+  --ink: #0D0E10;
+  --ink-2: #4A4C51;
+  --ink-3: #7A7C81;
+  --ink-4: #A7A8AB;
   --on-ink: #FFFFFF;
 
   /* Accent */
-  --accent: #3448F0;
-  --accent-ink: #2433C7;
-  --accent-soft: #ECEEFF;
+  --accent: #2B4BFF;
+  --accent-ink: #1E36D2;
+  --accent-soft: #E6EAFF;
 
-  /* Status: solid marks (charts, dots, bars) */
-  --pass: #1A9E4B;
-  --fail: #E2363D;
-  --error: #EE6A1A;
-  --skip: #E8A400;
-  --run: #3448F0;
-  --idle: #C9C8C0;
+  /* Status: solid marks (charts, dots, bars, tiles) */
+  --pass: #17A34A;
+  --fail: #E5383B;
+  --error: #F06A1B;
+  --skip: #E9A800;
+  --run: #2B4BFF;
+  --idle: #CFCDC4;
 
   /* Status: tints for pills, with readable text */
-  --pass-tint: #E6F5EC;  --pass-text: #116B32;
-  --fail-tint: #FDEBEC;  --fail-text: #B01E24;
-  --error-tint: #FEEFE4; --error-text: #A4440A;
-  --skip-tint: #FDF4DA;  --skip-text: #7E5900;
-  --run-tint: #ECEEFF;   --run-text: #2433C7;
-  --idle-tint: #EFEFEA;  --idle-text: #5E5E57;
+  --pass-tint: #E3F4E8;  --pass-text: #0E6B30;
+  --fail-tint: #FCE9E9;  --fail-text: #AE1D22;
+  --error-tint: #FDEEE3; --error-text: #A1420A;
+  --skip-tint: #FBF2D6;  --skip-text: #7A5700;
+  --run-tint: #E6EAFF;   --run-text: #1E36D2;
+  --idle-tint: #ECEBE5;  --idle-text: #5C5D58;
 
   /* Chart chrome */
-  --grid: #EFEEE9;
-  --axis: #D6D5CD;
+  --grid: #ECEAE3;
+  --axis: #D3D0C6;
+
+  /* The deck: dark in both themes */
+  --deck: #0E0F11;
+  --deck-2: #16181B;
+  --deck-line: #25272C;
+  --deck-grid: #17191C;
+  --deck-ink: #F2F1EC;
+  --deck-ink-2: #A9ABB1;
+  --deck-ink-3: #6E7178;
+  --deck-idle: #2E3136;
+  --signal: #D4FF3A;
+  --signal-ink: #0E0F11;
 
   /* Type */
-  --font: "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --mono: "Geist Mono Variable", ui-monospace, "SF Mono", Consolas, monospace;
+  --font: "Instrument Sans Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --display: "Bricolage Grotesque Variable", var(--font);
+  --mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Consolas, monospace;
 
-  /* Shape */
-  --r-xs: 4px;
-  --r-sm: 6px;
-  --r: 10px;
-  --r-lg: 14px;
+  /* Shape: tight radii, engineered rather than bubbly */
+  --r-xs: 3px;
+  --r-sm: 5px;
+  --r: 7px;
+  --r-lg: 10px;
 
   /* Motion */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -68,51 +84,58 @@
   --t-slow: 420ms;
 
   /* Elevation (only for floating layers: menus, modals, toasts) */
-  --float: 0 1px 2px rgba(17, 17, 16, 0.06), 0 8px 24px rgba(17, 17, 16, 0.10);
-  --float-lg: 0 2px 4px rgba(17, 17, 16, 0.06), 0 24px 64px rgba(17, 17, 16, 0.18);
-  --scrim: rgba(17, 17, 16, 0.42);
+  --float: 0 1px 2px rgba(13, 14, 16, 0.06), 0 8px 24px rgba(13, 14, 16, 0.10);
+  --float-lg: 0 2px 4px rgba(13, 14, 16, 0.06), 0 24px 64px rgba(13, 14, 16, 0.18);
+  --scrim: rgba(13, 14, 16, 0.46);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg: #0B0B0A;
-  --surface: #121211;
-  --surface-2: #161615;
-  --sunken: #0E0E0D;
-  --hover: #1A1A18;
-  --selected: #1A1E3F;
-  --line: #232321;
-  --line-strong: #31312E;
+  --bg: #08090A;
+  --surface: #0F1012;
+  --surface-2: #131416;
+  --sunken: #0B0C0D;
+  --hover: #17181B;
+  --selected: #161C3D;
+  --line: #1F2124;
+  --line-strong: #2D2F34;
 
-  --ink: #EDEDEA;
-  --ink-2: #A8A8A1;
-  --ink-3: #7A7A73;
-  --ink-4: #55554F;
-  --on-ink: #0B0B0A;
+  --ink: #EEEDE8;
+  --ink-2: #A7A8AD;
+  --ink-3: #77797F;
+  --ink-4: #53555A;
+  --on-ink: #08090A;
 
-  --accent: #7C8CFF;
-  --accent-ink: #A3AEFF;
-  --accent-soft: #1A1E3F;
+  --accent: #7389FF;
+  --accent-ink: #A2B0FF;
+  --accent-soft: #161C3D;
 
-  --pass: #2BB45C;
-  --fail: #F0545A;
-  --error: #F58038;
-  --skip: #F2B92E;
-  --run: #7C8CFF;
-  --idle: #3A3A36;
+  --pass: #2DBE5E;
+  --fail: #F2575A;
+  --error: #F7833A;
+  --skip: #F3BC2E;
+  --run: #7389FF;
+  --idle: #34363B;
 
-  --pass-tint: #0F2A19;  --pass-text: #6CDB93;
-  --fail-tint: #321416;  --fail-text: #FF9DA1;
-  --error-tint: #33200F; --error-text: #FFB07A;
-  --skip-tint: #30260B;  --skip-text: #F7D06E;
-  --run-tint: #1A1E3F;   --run-text: #B4BDFF;
-  --idle-tint: #1E1E1C;  --idle-text: #A8A8A1;
+  --pass-tint: #0E2817;  --pass-text: #6FDC95;
+  --fail-tint: #301315;  --fail-text: #FF9EA1;
+  --error-tint: #321F0E; --error-text: #FFB27E;
+  --skip-tint: #2E240A;  --skip-text: #F6D06C;
+  --run-tint: #161C3D;   --run-text: #B5C0FF;
+  --idle-tint: #1B1C1F;  --idle-text: #A7A8AD;
 
-  --grid: #1C1C1A;
-  --axis: #31312E;
+  --grid: #1A1C1F;
+  --axis: #2D2F34;
+
+  /* Lifted slightly so the deck still reads as a panel on a black page */
+  --deck: #111214;
+  --deck-2: #181A1D;
+  --deck-line: #272A2F;
+  --deck-grid: #17191C;
+  --deck-idle: #30333A;
 
   --float: 0 1px 2px rgba(0, 0, 0, 0.5), 0 8px 24px rgba(0, 0, 0, 0.5);
   --float-lg: 0 2px 4px rgba(0, 0, 0, 0.5), 0 24px 64px rgba(0, 0, 0, 0.6);
-  --scrim: rgba(0, 0, 0, 0.6);
+  --scrim: rgba(0, 0, 0, 0.62);
 }

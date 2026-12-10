@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useRef, useState } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router'
 import {
-  Check, FlaskConical, History, LayoutDashboard, Loader, LogOut, Moon, Play,
+  Check, FlaskConical, History, LayoutDashboard, LogOut, Moon, Play,
   Search, Server, Sun,
 } from 'lucide-react'
 import { usePortal } from '../context/PortalContext'
@@ -84,9 +84,14 @@ function SystemStatus({ health, healthLoaded }) {
 
 export default function Layout() {
   const {
-    health, healthLoaded, activeRun, openRunDialog, runDialog, theme, toggleTheme,
+    health, healthLoaded, activeRun, live, openRunDialog, runDialog, theme, toggleTheme,
     session, setSession, notify,
   } = usePortal()
+  // Busy when this browser started a run, or one is live on the server.
+  const busy = !!(activeRun || live)
+  const prog = live?.progress
+  const pct = prog?.total ? Math.min(100, Math.round((prog.done / prog.total) * 100)) : null
+  const since = activeRun?.startedAt || Date.parse(live?.started_at)
   const location = useLocation()
   const navigate = useNavigate()
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -121,11 +126,11 @@ export default function Layout() {
         return
       }
       if (key === 'g') { pendingG.current = Date.now(); return }
-      if (key === 'r' && !activeRun && health) { e.preventDefault(); openRunDialog() }
+      if (key === 'r' && !busy && health) { e.preventDefault(); openRunDialog() }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [paletteOpen, runDialog.open, activeRun, health, navigate, openRunDialog])
+  }, [paletteOpen, runDialog.open, busy, health, navigate, openRunDialog])
 
   async function logout() {
     await api.logout().catch(() => {})
@@ -187,22 +192,37 @@ export default function Layout() {
               </button>
             )}
             <span className="topbar-run">
-              <button className="btn primary" onClick={() => openRunDialog()} disabled={!!activeRun || !health}>
-                {activeRun ? <Loader size={14} className="spin" /> : <Play size={14} />}
-                <span className="btn-text">{activeRun ? 'Running' : 'Run tests'}</span>
-                {!activeRun && <kbd>R</kbd>}
-              </button>
+              {busy ? (
+                <Link className="btn live-btn" to={live?.id ? `/runs/${live.id}` : '/'} title="Open the live run">
+                  <span className="btn-text">{prog?.total ? `${prog.done}/${prog.total}` : 'Starting'}</span>
+                </Link>
+              ) : (
+                <button className="btn primary" onClick={() => openRunDialog()} disabled={!health}>
+                  <Play size={14} />
+                  <span className="btn-text">Run tests</span>
+                  <kbd>R</kbd>
+                </button>
+              )}
             </span>
           </div>
         </div>
 
-        {activeRun && (
+        {busy && (
           <>
-            <div className="run-progress" aria-hidden="true" />
+            <div className={`run-progress ${pct != null ? 'determinate' : ''}`} aria-hidden="true">
+              {pct != null && <span style={{ width: `${pct}%` }} />}
+            </div>
             <div className="run-banner" role="status" aria-live="polite">
               <span className="dot live" style={{ background: 'var(--run)' }} aria-hidden="true" />
-              <span>Running <strong>{activeRun.label || 'tests'}</strong><span className="run-label"> against Salesforce · results appear when it finishes</span></span>
-              <Elapsed since={activeRun.startedAt} />
+              <span>
+                {live?.id ? <Link className="link" to={`/runs/${live.id}`}>Run #{live.id}</Link> : 'Run'} · <strong>{activeRun?.label || live?.scope_label || 'tests'}</strong>
+                <span className="run-label">
+                  {prog?.total
+                    ? ` · ${prog.done} of ${prog.total} done${prog.counts ? ` · ${prog.counts.failed + prog.counts.error} failed` : ''}`
+                    : ' · starting'}
+                </span>
+              </span>
+              <Elapsed since={since} />
             </div>
           </>
         )}

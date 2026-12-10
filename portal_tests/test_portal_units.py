@@ -135,3 +135,38 @@ def test_pytest_markers_used_by_tests_are_registered():
         ini = fh.read()
     for marker in ("smoke", "regression", "positive", "negative", "integration", "bulk", "security", "metadata"):
         assert f"    {marker}:" in ini
+
+
+# ------------------------------------------------------------ live progress
+
+def test_progress_reader_counts_finished_tests_and_skips_partial_lines(tmp_path):
+    from backend.test_runner import _Progress
+
+    path = tmp_path / "progress.jsonl"
+    path.write_text(
+        '{"e": "collected", "total": 3}\n'
+        '{"e": "start", "id": "t::a"}\n'
+        '{"e": "done", "id": "t::a", "o": "passed", "d": 0.5}\n'
+        '{"e": "start", "id": "t::b"}\n'
+        '{"e": "done", "id": "t::b", "o": "fai',          # still being written
+        encoding="utf-8",
+    )
+    progress = _Progress(path)
+    assert progress.read() is True
+    snap = progress.snapshot()
+    assert snap["total"] == 3 and snap["done"] == 1
+    assert snap["current"] == "t::b"
+    assert snap["counts"]["passed"] == 1
+
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write('led", "d": 1.2}\n')
+    progress.read()
+    snap = progress.snapshot()
+    assert snap["done"] == 2 and snap["counts"]["failed"] == 1 and snap["current"] is None
+    assert snap["results"][-1] == ["t::b", "failed", 1.2]
+
+
+def test_failure_messages_lose_terminal_colour_codes():
+    from backend.pytest_portal_plugin import _plain
+
+    assert _plain("\x1b[0m\x1b[33mContacted\x1b[39;49;00m == ['New']") == "Contacted == ['New']"

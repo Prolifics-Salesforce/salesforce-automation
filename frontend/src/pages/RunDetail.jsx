@@ -12,10 +12,31 @@ import { prefetchRoute } from '../lib/routes'
 import {
   downloadFile, formatDateTime, formatDuration, formatSeconds, plural, toCsv,
 } from '../lib/format'
+import { groupFailures } from '../lib/failures'
 import StatusBadge from '../components/StatusBadge'
+import { LivePanel } from '../components/LiveRun'
 import { Alert, Card, CountUp, EmptyState, ResultBar, Segmented, SkeletonRows, Tabs } from '../components/ui'
 
 const OUTCOME_FILTERS = ['all', 'failed', 'error', 'skipped', 'passed']
+
+const short = id => id.split('::').slice(-1)[0]
+
+function ChangeColumn({ label, items, tone, onPick }) {
+  return (
+    <div className={`change ${items.length ? tone : ''}`}>
+      <div className="k">{label}</div>
+      <div className="v">{items.length}</div>
+      {items.length ? (
+        <ul>
+          {items.slice(0, 6).map(id => (
+            <li key={id}><button className="link" style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', font: 'inherit', textAlign: 'left' }} onClick={() => onPick(id)}>{short(id)}</button></li>
+          ))}
+          {items.length > 6 && <li className="muted">+{items.length - 6} more</li>}
+        </ul>
+      ) : <div className="none">None</div>}
+    </div>
+  )
+}
 
 export default function RunDetail() {
   const { id } = useParams()
@@ -37,7 +58,7 @@ export default function RunDetail() {
   const stillRunning = r?.status === 'running'
   useEffect(() => {
     if (!stillRunning) return undefined
-    const t = setInterval(() => reload(), 5000)
+    const t = setInterval(() => reload(), 1500)
     return () => clearInterval(t)
   }, [stillRunning, reload])
 
@@ -69,7 +90,18 @@ export default function RunDetail() {
       && (!q || t.nodeid.toLowerCase().includes(q) || (t.message || '').toLowerCase().includes(q)))
   }, [tests, filter, query])
 
-  const failedIds = tests.filter(t => t.outcome === 'failed' || t.outcome === 'error').map(t => t.nodeid)
+  const failedTests = useMemo(() => tests.filter(t => t.outcome === 'failed' || t.outcome === 'error'), [tests])
+  const failedIds = failedTests.map(t => t.nodeid)
+  const groups = useMemo(() => groupFailures(failedTests, t => t.message), [failedTests])
+
+  // Jump to one test in the results table and open its details.
+  function focusTest(nodeid) {
+    setTab('tests')
+    setFilter('all')
+    setQuery(short(nodeid))
+    setExpanded(new Set([nodeid]))
+    requestAnimationFrame(() => document.getElementById('results')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+  }
 
   function toggle(nodeid) {
     setExpanded(prev => {
@@ -169,7 +201,11 @@ export default function RunDetail() {
         </div>
       </div>
 
-      {isRunning && <Alert tone="info">This run is still in progress. The page updates automatically.</Alert>}
+      {isRunning && (
+        <section className="deck compact" aria-label="Live progress">
+          <div className="deck-top"><div className="deck-side"><LivePanel run={r} /></div></div>
+        </section>
+      )}
       {r.status === 'aborted' && <Alert tone="warning">{r.errors || 'This run did not finish.'}</Alert>}
 
       <Card className="mb" flush>
@@ -190,7 +226,44 @@ export default function RunDetail() {
         </dl>
       </Card>
 
+      {r.changes && (
+        <Card
+          className="mb"
+          title={`What changed since run #${r.changes.base_id}`}
+          sub={`Compared on ${plural(r.changes.shared ?? 0, 'shared test')}${r.changes.new_tests?.length ? ` · ${r.changes.new_tests.length} not in run #${r.changes.base_id}` : ''}`}
+          actions={<Link className="link" to={`/runs/${r.changes.base_id}`} onMouseEnter={() => prefetchRoute(`/runs/${r.changes.base_id}`)}>Open #{r.changes.base_id}</Link>}
+          flush
+        >
+          <div className="changes">
+            <ChangeColumn label="New failures" items={r.changes.new_failures} tone="bad" onPick={focusTest} />
+            <ChangeColumn label="Fixed" items={r.changes.fixed} tone="good" onPick={focusTest} />
+            <ChangeColumn label="Still failing" items={r.changes.still_failing} tone="bad" onPick={focusTest} />
+          </div>
+        </Card>
+      )}
+
+      {groups.length > 0 && (
+        <Card className="mb" title="Failure groups" sub={`${plural(failedTests.length, 'failing test')} · ${plural(groups.length, 'distinct cause')}`} flush>
+          <div>
+            {groups.map(g => (
+              <div className="cluster" key={g.key}>
+                <div className="cluster-count">{g.items.length}<small>{g.items.length === 1 ? 'test' : 'tests'}</small></div>
+                <div style={{ minWidth: 0 }}>
+                  <div className="failure-message">{g.message}</div>
+                  <div className="cluster-tests">
+                    {g.items.map(t => (
+                      <button key={t.nodeid} className="tag" style={{ cursor: 'pointer' }} onClick={() => focusTest(t.nodeid)}>{t.name}</button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
       <Card flush>
+        <div id="results" style={{ scrollMarginTop: 80 }} />
         <Tabs
           label="Run details"
           value={tab}

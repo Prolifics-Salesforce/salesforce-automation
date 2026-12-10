@@ -2,14 +2,18 @@
 
 - PORTAL_COLLECT_OUT=<path>  write the collected test catalog as JSON
 - PORTAL_RESULTS_OUT=<path>  write per-test results as JSON at session end
+- PORTAL_PROGRESS_OUT=<path> append one JSON line per event while running
+                             (collected / start / done), for live progress
 """
 
 import json
 import os
+import re
 
 
 _COLLECT_OUT = os.getenv("PORTAL_COLLECT_OUT")
 _RESULTS_OUT = os.getenv("PORTAL_RESULTS_OUT")
+_PROGRESS_OUT = os.getenv("PORTAL_PROGRESS_OUT")
 
 _IGNORED_MARKS = {
     "parametrize", "usefixtures", "filterwarnings",
@@ -59,7 +63,19 @@ def _item_info(item):
     }
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _plain(text):
+    """Remove terminal colour codes (pytest colours assertion diffs)."""
+    return _ANSI.sub("", text) if text else text
+
+
 def _message(report):
+    return _plain(_raw_message(report))
+
+
+def _raw_message(report):
     longrepr = report.longrepr
     if longrepr is None:
         return None
@@ -73,6 +89,10 @@ def _message(report):
 
 
 def _details(report):
+    return _plain(_raw_details(report))
+
+
+def _raw_details(report):
     parts = []
     text = getattr(report, "longreprtext", "") or ""
     if text.strip():
@@ -84,9 +104,20 @@ def _details(report):
     return out[:_MAX_DETAILS] if out else None
 
 
+def _progress(event):
+    if not _PROGRESS_OUT:
+        return
+    try:
+        with open(_PROGRESS_OUT, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(event) + "\n")
+    except OSError:
+        pass
+
+
 def pytest_collection_finish(session):
     for item in session.items:
         _items[item.nodeid] = _item_info(item)
+    _progress({"e": "collected", "total": len(session.items)})
 
     if _COLLECT_OUT:
         with open(_COLLECT_OUT, "w", encoding="utf-8") as fh:
@@ -144,6 +175,19 @@ def pytest_runtest_logreport(report):
             r["outcome"] = "error"
             r["message"] = f"Teardown failed: {_message(report)}"
             r["details"] = _details(report)
+
+
+def pytest_runtest_logstart(nodeid, location):
+    _progress({"e": "start", "id": nodeid})
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    r = _results.get(nodeid) or {}
+    _progress({
+        "e": "done", "id": nodeid,
+        "o": r.get("outcome") or "error",
+        "d": round(r.get("duration_s") or 0.0, 3),
+    })
 
 
 def pytest_sessionfinish(session, exitstatus):
