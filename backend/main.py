@@ -142,20 +142,23 @@ def logout(response: Response):
 
 @protected.get("/config")
 def get_config():
-    login_host = urlparse(settings.login_url).hostname or ""
+    orgs = connections.list_connections()
+    default = next((c for c in orgs if c["is_default"]), None)
+    login_host = (default or {}).get("login_host") or ""
     database = db.check_connection()
     return {
         "app_version": APP_VERSION,
-        "environment": settings.environment,
+        "environment": (default or {}).get("environment") or settings.environment,
         "salesforce": {
-            "configured": _salesforce_configured(),
+            "configured": bool(orgs),
+            "default_org": (default or {}).get("name"),
             "login_host": login_host,
             "org_type": (
                 "Sandbox" if ".sandbox." in login_host
                 else "Production / Developer" if login_host.endswith("my.salesforce.com")
                 else "Unknown"
             ),
-            "api_version": settings.api_version,
+            "api_version": (default or {}).get("api_version"),
             "timeout_s": settings.timeout,
         },
         "database": {
@@ -175,7 +178,7 @@ def get_config():
         "auth_enabled": auth.is_enabled(),
         "admin_enabled": auth.admin_enabled(),
         "settings_key": secretbox.has_dedicated_key(),
-        "connections": len(connections.list_connections()),
+        "connections": len(orgs),
     }
 
 

@@ -4,7 +4,7 @@ application:
   name: Salesforce Automation Framework
 
 salesforce:
-  api_version: vXX.X
+  api_version: v68.0
   timeout: 30
   login_url: https://test.salesforce.com
 

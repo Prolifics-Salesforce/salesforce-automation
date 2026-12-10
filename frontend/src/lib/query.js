@@ -22,6 +22,11 @@ function subscribe(listener) {
   return () => listeners.delete(listener)
 }
 
+/** Put known data in the cache (e.g. a record the server just returned). */
+export function setQueryData(key, data) {
+  setEntry(key, { data, error: null, fetching: false, at: Date.now() })
+}
+
 export function fetchQuery(key, fn) {
   if (inflight.has(key)) return inflight.get(key)
   setEntry(key, { fetching: true })

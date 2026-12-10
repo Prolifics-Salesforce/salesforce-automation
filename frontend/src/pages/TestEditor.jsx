@@ -5,28 +5,39 @@ import {
 } from 'lucide-react'
 import { useData, usePortal } from '../context/PortalContext'
 import { api } from '../lib/api'
-import { fetchQuery, Q } from '../lib/query'
+import { fetchQuery, Q, setQueryData } from '../lib/query'
 import { Alert, Card, EmptyState, SkeletonRows } from '../components/ui'
 
 const TEMPLATE = `"""What this file checks, in one line."""
 import pytest
 
-from framework.config.settings import settings
-
-API = f"/services/data/{settings.api_version}"
+from framework.utilities.records import unique_name
+from framework.validators.salesforce_assertions import assert_sf_error
 
 
 @pytest.mark.smoke
-def test_lead_object_is_available(sf_client):
-    response = sf_client.get(f"{API}/sobjects/Lead/describe")
-    assert response.status_code == 200
-    assert response.json()["name"] == "Lead"
+def test_create_and_read_account(sf_client, records, tag):
+    """An account is created and read back (deleted again after the test)."""
+    name = unique_name("Account", tag)
+    account_id = records.create("Account", {"Name": name, "Industry": "Banking"})
+
+    account = sf_client.get_record("Account", account_id, ["Name", "Industry"])
+    assert account["Name"] == name
+    assert account["Industry"] == "Banking"
+
+
+@pytest.mark.negative
+def test_account_requires_name(sf_client):
+    """Salesforce rejects an account without a name."""
+    response = sf_client.post(f"{sf_client.api}/sobjects/Account", {"Industry": "Banking"})
+    assert_sf_error(response, 400, "REQUIRED_FIELD_MISSING", field="Name")
 `
 
 const SNIPPETS = [
   {
     label: 'Check a field',
     code: `
+@pytest.mark.metadata
 def test_lead_company_field(metadata_service):
     field = metadata_service.get_field("Lead", "Company")
     assert field["type"] == "string"
@@ -35,42 +46,46 @@ def test_lead_company_field(metadata_service):
   {
     label: 'Check picklist values',
     code: `
-def test_lead_status_values(metadata_service):
-    values = metadata_service.get_picklist_values("Lead", "Status")
-    assert {"Open - Not Contacted", "Working - Contacted"} <= set(values)
+@pytest.mark.metadata
+def test_lead_rating_values(metadata_service):
+    values = metadata_service.get_picklist_values("Lead", "Rating")
+    assert {"Hot", "Warm", "Cold"} <= set(values)
 `,
   },
   {
     label: 'SOQL query',
     code: `
-def test_query_accounts(sf_client):
-    response = sf_client.get(f"{API}/query", params={"q": "SELECT Id, Name FROM Account LIMIT 5"})
-    assert response.status_code == 200
-    assert "records" in response.json()
+def test_query_recent_accounts(sf_client):
+    rows = sf_client.query("SELECT Id, Name FROM Account ORDER BY CreatedDate DESC LIMIT 5")
+    assert all("Name" in r for r in rows)
 `,
   },
   {
-    label: 'Create, read, delete',
+    label: 'Create, update, verify',
     code: `
-def test_create_and_delete_lead(sf_client):
-    created = sf_client.post(f"{API}/sobjects/Lead", {"LastName": "TestHub", "Company": "TestHub QA"})
-    assert created.status_code == 201
-    lead_id = created.json()["id"]
-    try:
-        fetched = sf_client.get(f"{API}/sobjects/Lead/{lead_id}")
-        assert fetched.json()["Company"] == "TestHub QA"
-    finally:
-        assert sf_client.delete(f"{API}/sobjects/Lead/{lead_id}").status_code == 204
+def test_update_lead_rating(sf_client, records, tag):
+    lead_id = records.create("Lead", {"LastName": "Rating", "Company": unique_name("Lead", tag)})
+    sf_client.update("Lead", lead_id, {"Rating": "Hot"})
+    assert sf_client.get_record("Lead", lead_id, ["Rating"])["Rating"] == "Hot"
 `,
   },
   {
     label: 'Negative case',
     code: `
 @pytest.mark.negative
-def test_lead_requires_last_name(sf_client):
-    response = sf_client.post(f"{API}/sobjects/Lead", {"Company": "No Last Name"})
-    assert response.status_code == 400
-    assert response.json()[0]["errorCode"] == "REQUIRED_FIELD_MISSING"
+def test_contact_requires_last_name(sf_client):
+    response = sf_client.post(f"{sf_client.api}/sobjects/Contact", {"FirstName": "Only"})
+    assert_sf_error(response, 400, "REQUIRED_FIELD_MISSING", field="LastName")
+`,
+  },
+  {
+    label: 'Validation rule',
+    code: `
+@pytest.mark.negative
+def test_contacted_needs_email_or_phone(sf_client, records, tag):
+    lead_id = records.create("Lead", {"LastName": "Gate", "Company": unique_name("Lead", tag)})
+    response = sf_client.patch(f"{sf_client.api}/sobjects/Lead/{lead_id}", {"Status": "Contacted"})
+    assert_sf_error(response, 400, "FIELD_CUSTOM_VALIDATION_EXCEPTION", "Email Address or Phone")
 `,
   },
 ]
@@ -190,8 +205,8 @@ export default function TestEditor() {
     try {
       const saved = editing ? await api.updateTest(id, body) : await api.createTest(body)
       notify({ tone: 'success', title: editing ? 'Test saved' : 'Test created', text: saved.path, duration: 3500 })
+      setQueryData(`custom-test:${saved.id}`, saved)
       await fetchQuery('tests', () => api.tests())
-      fetchQuery(`custom-test:${saved.id}`, () => api.customTest(saved.id))
       if (andRun) {
         const names = analysis?.tests || []
         openRunDialog({
@@ -320,11 +335,17 @@ export default function TestEditor() {
           <Card title="Available fixtures">
             <dl className="fixtures">
               <dt><code>sf_client</code></dt>
-              <dd>Signed-in client for the selected org: <code>get</code>, <code>post</code>, <code>patch</code>, <code>delete</code> with paths like <code>/services/data/…</code>. Returns <code>requests</code> responses.</dd>
+              <dd>Signed-in client for the selected org. <code>query(soql)</code>, <code>get_record</code>, <code>create</code>, <code>update</code>; raw <code>get</code>/<code>post</code>/<code>patch</code>/<code>delete</code> with <code>sf_client.api</code> + path.</dd>
+              <dt><code>records</code></dt>
+              <dd><code>records.create(object, fields)</code>: the record is deleted automatically when the test ends.</dd>
+              <dt><code>tag</code></dt>
+              <dd>Unique text for names: <code>unique_name("Account", tag)</code>.</dd>
               <dt><code>metadata_service</code></dt>
               <dd><code>get_field(obj, field)</code>, <code>get_picklist_values(obj, field)</code>, <code>get_object_metadata(obj)</code>.</dd>
               <dt>Tags</dt>
               <dd><code>@pytest.mark.smoke</code>, <code>regression</code>, <code>negative</code>, <code>metadata</code>… filter runs by tag.</dd>
+              <dt>Checks</dt>
+              <dd><code>assert_sf_error(response, 400, "REQUIRED_FIELD_MISSING", field="Name")</code></dd>
             </dl>
           </Card>
         </div>

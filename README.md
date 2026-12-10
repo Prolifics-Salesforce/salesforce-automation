@@ -21,8 +21,8 @@ web dashboard (React) to run the suite and keep a history of every run.
     config/config.yaml   Non-secret defaults (timeout, log level, env name)
     framework/           Auth, Salesforce client, services, logging
     frontend/            React dashboard (see frontend/README.md)
-    scripts/             Helper scripts (push .env settings to Vercel)
-    tests/               Pytest suites (api/lead, api/account, ...)
+    scripts/             Vercel helpers (admin passwords, push .env settings)
+    tests/               Pytest suites (see "What is tested")
     vercel.json          Build, routing and function settings
 
 ## 1. Salesforce Setup
@@ -41,10 +41,45 @@ need an app in your Salesforce org (sandbox recommended):
 > The client credentials flow only works with the My Domain URL, not with
 > `login.salesforce.com` or `test.salesforce.com`.
 
-**Org-specific test data:** the current metadata tests expect a
-multi-select picklist `Service_Interest__c` on **Lead** containing the values
-AI, Data, SAP, Salesforce, QE and Cloud. Against an org without that field
-those tests fail; adjust `tests/api/metadata/` for your org.
+**Org-specific tests:** the Lead stage-gate, Lead automation, Service
+Interest and end-to-end tests follow this org's custom setup (validation
+rules per Lead status, `Lead_Stage_History__c`, `Pursuit__c`, LeadTrigger,
+PursuitOpportunityTrigger). On an org without them those checks skip or
+need adjusting; the standard-object tests run on any org.
+
+## What is tested
+
+| Module | Tests | Covers |
+|---|---|---|
+| Authentication | 6 | Token issue, wrong secret, missing / forged token, API version, daily API limit |
+| Lead | 20 | CRUD, SOQL, required fields, invalid email, unknown field, a stage gate per status, stage history and follow-up task automation |
+| Account | 8 | CRUD, child contacts query, cascade delete, bulk create/delete of 25, all-or-none rollback |
+| Contact | 6 | Linked to account, re-parenting, required fields, invalid email, wrong parent type |
+| Opportunity | 7 | Open / Closed Won / Closed Lost, forecast category, pipeline totals by stage, required fields |
+| Case | 3 | Open for a customer, close (closed date), query escalated |
+| Metadata | 8 | Required fields of standard objects, stage values, custom picklists |
+| End-to-end flows | 1 | Lead → qualified → Account, Contact, Opportunity → Pursuit → Closed Won |
+
+**End-to-end use case** (`tests/integration/test_lead_to_won_deal_e2e.py`):
+a web lead is captured, blocked from "Contacted" without contact details,
+qualified New → Contacted → Nurturing → MQL → SQL → Opportunity (satisfying
+each stage's validation rule), then the account, contact (the duplicate rule
+warns it matches the lead; saved anyway, as in the UI) and opportunity are
+created; Qualification opens a Pursuit and Closed Won hands it over. The run
+page shows the step log.
+
+**Test data** is named `TestHub …` and deleted after every test, including
+records the org's triggers create (stage history, pursuits). Helpers:
+`sf_client.query / get_record / create / update / create_many / delete_many`,
+the `records` fixture (`records.create(...)` cleans up automatically), the
+`tag` fixture with `unique_name()`, and `assert_sf_error(response, status,
+errorCode, message, field)`.
+
+**Known defect found:** each Lead status change runs the Lead automation
+twice: duplicate `Lead_Stage_History__c` rows and duplicate follow-up tasks
+(e.g. two "Complete Initial Discussion" tasks). `tests/api/lead/test_lead_automation.py`
+fails until it is fixed in the org (likely LeadTrigger re-running in the same
+transaction; a static "already ran" guard in the handlers fixes it).
 
 ## 2. Salesforce Orgs and Environment Variables
 

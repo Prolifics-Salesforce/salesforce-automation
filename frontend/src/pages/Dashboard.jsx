@@ -182,8 +182,8 @@ export default function Dashboard() {
 
       {health && !health.salesforce_configured && (
         <Alert tone="warning" icon={TriangleAlert}>
-          <strong>Salesforce is not connected.</strong> Add the credentials on the server
-          (see <Link to="/settings">Environment</Link>). Until then, tests that call Salesforce report an error.
+          <strong>No Salesforce org is connected.</strong> An admin can add one under{' '}
+          <Link to="/settings">Settings → Salesforce orgs</Link>. Until then, tests that call Salesforce report an error.
         </Alert>
       )}
       {s && s.database_enabled === false && (

@@ -32,9 +32,10 @@ MODULE_LABELS = {
     "account": "Account Management",
     "contact": "Contact Management",
     "opportunity": "Opportunity Management",
+    "case": "Case Management",
     "metadata": "Metadata Validation",
     "authentication": "Authentication",
-    "integration": "Integration",
+    "integration": "End-to-end flows",
 }
 
 

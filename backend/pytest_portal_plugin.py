@@ -127,6 +127,10 @@ def pytest_runtest_logreport(report):
             r["message"] = f"xfail: {report.wasxfail}" if report.wasxfail else "xfail"
         elif report.passed:
             r["outcome"] = "passed"
+            # What the test printed (e.g. an end-to-end flow's step log).
+            printed = (getattr(report, "capstdout", "") or "").strip()
+            if printed:
+                r["details"] = ("----- Test output -----\n" + printed)[:_MAX_DETAILS]
         elif report.failed:
             r["outcome"] = "failed"
             r["message"] = _message(report)
