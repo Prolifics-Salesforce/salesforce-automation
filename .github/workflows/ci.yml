@@ -1,12 +1,17 @@
 name: CI
 
-# Checks every push and pull request. Does not call Salesforce and needs no
-# secrets: the Salesforce suites run from the portal (or locally with .env).
+# Every push and pull request: unit tests, lint, build (no secrets needed).
+# Pushes to main, the nightly schedule and manual runs also test the real
+# org: API smoke tests through the portal and screen tests in a browser
+# (jobs at the bottom; skipped when their secrets are not set).
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 1 * * *"   # 01:30 UTC daily
 
 permissions:
   contents: read
@@ -43,3 +48,80 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+
+  # ---------------------------------------------------------------- live
+  # These need secrets (Settings > Secrets and variables > Actions) and are
+  # skipped, not failed, when they are missing:
+  #   TESTHUB_URL, TESTHUB_TOKEN   portal address + an API token (Automation > CI & API tokens)
+  #   SF_LOGIN_URL, SF_CLIENT_ID, SF_CLIENT_SECRET, SF_API_VERSION   a test org (screen tests)
+
+  live-api-tests:
+    # The smoke tests against the real org, through the portal, after each push to main.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    needs: backend
+    runs-on: ubuntu-latest
+    env:
+      TESTHUB_URL: ${{ secrets.TESTHUB_URL }}
+      TESTHUB_TOKEN: ${{ secrets.TESTHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Smoke tests on the org (through the portal)
+        run: |
+          if [ -z "$TESTHUB_URL" ] || [ -z "$TESTHUB_TOKEN" ]; then
+            echo "::notice::TESTHUB_URL / TESTHUB_TOKEN not set: live tests skipped"; exit 0
+          fi
+          python scripts/ci_run.py --marker smoke --timeout 1800 --junit live-results.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-api-results
+          path: live-results.xml
+          if-no-files-found: ignore
+
+  screen-tests:
+    # Lightning pages in a real browser; results go to the portal's history.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    needs: backend
+    runs-on: ubuntu-latest
+    env:
+      SF_LOGIN_URL: ${{ secrets.SF_LOGIN_URL }}
+      SF_CLIENT_ID: ${{ secrets.SF_CLIENT_ID }}
+      SF_CLIENT_SECRET: ${{ secrets.SF_CLIENT_SECRET }}
+      SF_API_VERSION: ${{ secrets.SF_API_VERSION }}
+      TESTHUB_URL: ${{ secrets.TESTHUB_URL }}
+      TESTHUB_TOKEN: ${{ secrets.TESTHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Check secrets
+        id: secrets
+        run: |
+          if [ -z "$SF_CLIENT_ID" ] || [ -z "$SF_CLIENT_SECRET" ] || [ -z "$SF_LOGIN_URL" ]; then
+            echo "::notice::SF_* secrets not set: screen tests skipped"; echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.secrets.outputs.run == 'true'
+        run: |
+          pip install -r requirements-ui.txt
+          python -m playwright install --with-deps chromium
+      - name: Screen tests
+        if: steps.secrets.outputs.run == 'true'
+        run: python -m pytest ui_tests -c ui_tests/pytest.ini --rootdir ui_tests --junitxml=ui-results.xml
+      - name: Send results to the portal
+        if: always() && steps.secrets.outputs.run == 'true' && env.TESTHUB_TOKEN != ''
+        run: python scripts/ci_run.py --import-junit ui-results.xml --label "Screen tests · ${GITHUB_REF_NAME}"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.secrets.outputs.run == 'true'
+        with:
+          name: screen-test-results
+          path: |
+            ui-results.xml
+            ui-artifacts/
+          if-no-files-found: ignore

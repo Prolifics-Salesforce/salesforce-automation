@@ -114,6 +114,11 @@ class SalesforceClient:
         """REST base path for the configured API version."""
         return f"/services/data/{self.api_version}"
 
+    @property
+    def user_id(self):
+        """Id of the Salesforce user the API calls run as."""
+        return self.auth.user_id
+
     # --------------------------------------------------
     # HTTP methods (return the raw response)
     # --------------------------------------------------

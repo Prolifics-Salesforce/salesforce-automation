@@ -63,7 +63,7 @@ const cleanCatalog = data => ({
 export const api = {
   health: () => request('/health'),
   session: () => request('/auth/session'),
-  login: password => request('/auth/login', { method: 'POST', body: { password } }),
+  login: (password, name) => request('/auth/login', { method: 'POST', body: { password, name: name || undefined } }),
   logout: () => request('/auth/logout', { method: 'POST' }),
   config: () => request('/config'),
   stats: (window = 30, kind = 'pytest') => request(`/stats?window=${window}&kind=${kind}`),
@@ -87,6 +87,32 @@ export const api = {
     return request(`/apex?${q}`)
   },
   startApexRun: body => request('/apex/runs', { method: 'POST', body }),
+  startDeployCheck: body => request('/apex/deploy-check', { method: 'POST', body }),
+  sweepConnection: (id, hours = 1) => request(`/connections/${id}/sweep?older_than_hours=${hours}`, { method: 'POST' }),
+
+  schedules: () => request('/schedules'),
+  createSchedule: body => request('/schedules', { method: 'POST', body }),
+  updateSchedule: (id, body) => request(`/schedules/${id}`, { method: 'PUT', body }),
+  deleteSchedule: id => request(`/schedules/${id}`, { method: 'DELETE' }),
+  runSchedule: id => request(`/schedules/${id}/run`, { method: 'POST' }),
+
+  tokens: () => request('/tokens'),
+  createToken: name => request('/tokens', { method: 'POST', body: { name } }),
+  revokeToken: id => request(`/tokens/${id}`, { method: 'DELETE' }),
+
+  alerts: () => request('/alerts'),
+  saveAlerts: body => request('/alerts', { method: 'PUT', body }),
+  testAlert: () => request('/alerts/test', { method: 'POST' }),
+
+  activity: ({ limit = 50, offset = 0, action } = {}) => {
+    const q = new URLSearchParams({ limit, offset })
+    if (action) q.set('action', action)
+    return request(`/activity?${q}`)
+  },
+
+  knownIssues: () => request('/known-issues'),
+  markKnown: body => request('/known-issues', { method: 'POST', body }),
+  clearKnown: nodeid => request(`/known-issues?nodeid=${encodeURIComponent(nodeid)}`, { method: 'DELETE' }),
 
   connections: () => request('/connections'),
   createConnection: body => request('/connections', { method: 'POST', body }),

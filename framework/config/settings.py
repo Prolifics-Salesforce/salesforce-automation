@@ -23,6 +23,11 @@ ENV_FILE = PROJECT_ROOT / ".env"
 
 load_dotenv(ENV_FILE)
 
+# Optional: a local development database, so running the portal on this
+# machine never changes the live one. Read before .env.local, so its
+# DATABASE_URL wins.
+load_dotenv(PROJECT_ROOT / ".env.development.local")
+
 # Optional: values from `vercel env pull .env.local` (e.g. DATABASE_URL)
 # for local development; never overrides .env or real env vars.
 load_dotenv(PROJECT_ROOT / ".env.local")

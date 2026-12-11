@@ -17,11 +17,13 @@ logger = get_logger(__name__)
 
 _schema_ready = False
 
-# A run is "active" while its row says running; rows older than this are
-# treated as aborted (e.g. the serverless function was killed). Apex runs are
-# executed by Salesforce and followed across requests, so they get longer.
-STALE_RUN_MINUTES = 10
-STALE_APEX_RUN_MINUTES = 120
+# A run is "active" while its row says running. API runs are worked on in
+# batches by the background worker, which touches synced_at as it goes; one
+# nobody has worked on for this long is treated as aborted. Apex runs are
+# executed by Salesforce and followed by the worker every minute, so they
+# are only given up on after a day.
+STALE_RUN_MINUTES = 15
+STALE_APEX_RUN_MINUTES = 24 * 60
 
 RUN_LOCK_KEY = 4815162342
 
@@ -129,6 +131,13 @@ ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS kind        TEXT NOT NULL DEFAULT
 ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS external_id TEXT;
 ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS synced_at   TIMESTAMPTZ;
 ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS coverage    JSONB;
+-- API runs: the batches still to run (the background worker works through them)
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS plan        JSONB;
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS schedule_id INTEGER;
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS started_by  TEXT;
+-- Warnings shown on the run page (e.g. coverage caveats)
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS notes       JSONB;
+ALTER TABLE test_runs ADD COLUMN IF NOT EXISTS alerted_at  TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS sf_connections (
     id                 SERIAL PRIMARY KEY,
@@ -189,6 +198,62 @@ CREATE TABLE IF NOT EXISTS apex_coverage (
     uncovered_lines INTEGER[]
 );
 
+ALTER TABLE apex_coverage ADD COLUMN IF NOT EXISTS covered_by JSONB;
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key        TEXT PRIMARY KEY,
+    value      JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS activity_log (
+    id     BIGSERIAL PRIMARY KEY,
+    at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    actor  TEXT,
+    role   TEXT,
+    ip     TEXT,
+    action TEXT NOT NULL,
+    target TEXT,
+    detail JSONB
+);
+CREATE INDEX IF NOT EXISTS idx_activity_log_at ON activity_log(at DESC);
+
+CREATE TABLE IF NOT EXISTS schedules (
+    id            SERIAL PRIMARY KEY,
+    name          TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    selection     JSONB NOT NULL,
+    connection_id TEXT,
+    frequency     JSONB NOT NULL,
+    timezone      TEXT NOT NULL DEFAULT 'UTC',
+    enabled       BOOLEAN NOT NULL DEFAULT TRUE,
+    next_run_at   TIMESTAMPTZ,
+    last_run_at   TIMESTAMPTZ,
+    last_run_id   INTEGER,
+    created_by    TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id           SERIAL PRIMARY KEY,
+    name         TEXT NOT NULL,
+    token_hash   TEXT NOT NULL UNIQUE,
+    prefix       TEXT NOT NULL,
+    created_by   TEXT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_used_at TIMESTAMPTZ,
+    revoked_at   TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS known_issues (
+    nodeid     TEXT PRIMARY KEY,
+    note       TEXT NOT NULL,
+    link       TEXT,
+    created_by TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS idx_apex_coverage_run_id ON apex_coverage(run_id);
 CREATE INDEX IF NOT EXISTS idx_test_results_run_id ON test_results(run_id);
 CREATE INDEX IF NOT EXISTS idx_test_results_nodeid ON test_results(nodeid);
@@ -242,9 +307,11 @@ def _expire_stale(conn):
             finished_at = COALESCE(finished_at, now()),
             errors = COALESCE(errors, 'Run did not finish (timed out or was interrupted).')
         WHERE status = 'running'
-          AND started_at < now() - make_interval(mins => CASE WHEN kind = 'apex' THEN %s ELSE %s END)
+          AND CASE WHEN kind = 'pytest'
+                   THEN COALESCE(synced_at, started_at) < now() - make_interval(mins => %s)
+                   ELSE started_at < now() - make_interval(mins => %s) END
         """,
-        (STALE_APEX_RUN_MINUTES, STALE_RUN_MINUTES),
+        (STALE_RUN_MINUTES, STALE_APEX_RUN_MINUTES),
     )
 
 
@@ -254,7 +321,8 @@ class RunInProgress(Exception):
         self.run_id = run_id
 
 
-def start_run(scope_label, selection, trigger, environment, connection=None, kind="pytest"):
+def start_run(scope_label, selection, trigger, environment, connection=None, kind="pytest",
+              plan=None, schedule_id=None, started_by=None):
     """Insert a 'running' row; refuses when any other run (API or Apex) is active."""
     ensure_schema()
     with _connect() as conn:
@@ -269,16 +337,41 @@ def start_run(scope_label, selection, trigger, environment, connection=None, kin
         row = conn.execute(
             """
             INSERT INTO test_runs (status, scope_label, selection, trigger,
-                                   environment, connection_id, connection_name, kind)
-            VALUES ('running', %s, %s, %s, %s, %s, %s, %s)
+                                   environment, connection_id, connection_name, kind,
+                                   plan, schedule_id, started_by, progress)
+            VALUES ('running', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
             (
                 scope_label, json.dumps(selection), trigger, environment,
                 (connection or {}).get("db_id"), (connection or {}).get("name"), kind,
+                json.dumps(plan) if plan is not None else None, schedule_id, started_by,
+                json.dumps({"total": plan["total"], "done": 0, "results": [],
+                            "counts": {"passed": 0, "failed": 0, "skipped": 0, "error": 0}})
+                if plan else None,
             ),
         ).fetchone()
         return row["id"]
+
+
+def insert_finished_run(scope_label, selection, trigger, connection, kind, started_by, run):
+    """Store a run that already happened elsewhere (imported results).
+    Not blocked by a run in progress: nothing runs here."""
+    ensure_schema()
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            INSERT INTO test_runs (status, scope_label, selection, trigger, environment,
+                                   connection_id, connection_name, kind, started_by)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (run["status"], scope_label, json.dumps(selection), trigger,
+             (connection or {}).get("environment"), (connection or {}).get("db_id"),
+             (connection or {}).get("name"), kind, started_by),
+        ).fetchone()
+    finish_run(row["id"], run)
+    return row["id"]
 
 
 def finish_run(run_id, run):
@@ -349,7 +442,7 @@ def claim_sync(run_id, min_interval_s=2):
         return conn.execute(
             """
             UPDATE test_runs SET synced_at = now() + make_interval(secs => %s)
-            WHERE id = %s AND status = 'running' AND kind = 'apex'
+            WHERE id = %s AND status = 'running' AND kind IN ('apex', 'deploy')
               AND (synced_at IS NULL OR synced_at <= now() - make_interval(secs => %s))
             RETURNING id, external_id, selection, progress, started_at, connection_id
             """,
@@ -370,12 +463,156 @@ def save_coverage(run_id, classes, summary):
             with conn.cursor() as cur:
                 cur.executemany(
                     """
-                    INSERT INTO apex_coverage (run_id, name, type, covered, uncovered, percent, uncovered_lines)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO apex_coverage (run_id, name, type, covered, uncovered, percent,
+                                               uncovered_lines, covered_by)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [(run_id, c["name"], c["type"], c["covered"], c["uncovered"], c["percent"],
-                      c.get("uncovered_lines") or []) for c in classes],
+                      c.get("uncovered_lines") or [],
+                      json.dumps(c["covered_by"]) if c.get("covered_by") else None) for c in classes],
                 )
+
+
+def add_note(run_id, note):
+    """Attach a warning to a run (shown on its page)."""
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE test_runs SET notes = COALESCE(notes, '[]'::jsonb) || %s::jsonb WHERE id = %s",
+            (json.dumps([note]), run_id),
+        )
+
+
+# ------------------------------------------------ batched API runs (worker)
+
+def claim_run(run_id, lease_s):
+    """Take the right to work on a running API run for lease_s seconds.
+
+    Returns the row (with its plan and progress) or None when another
+    worker holds it. release_run() hands it back early.
+    """
+    with _connect() as conn:
+        return conn.execute(
+            """
+            UPDATE test_runs SET synced_at = now() + make_interval(secs => %s)
+            WHERE id = %s AND status = 'running' AND kind = 'pytest' AND plan IS NOT NULL
+              AND (synced_at IS NULL OR synced_at <= now())
+            RETURNING id, plan, progress, selection, connection_id, started_at, trigger
+            """,
+            (lease_s, run_id),
+        ).fetchone()
+
+
+def release_run(run_id):
+    with _connect() as conn:
+        conn.execute("UPDATE test_runs SET synced_at = now() WHERE id = %s", (run_id,))
+
+
+def run_kind_status(run_id):
+    """(kind, status) of a run, or (None, None): a cheap lookup."""
+    with _connect() as conn:
+        row = conn.execute("SELECT kind, status FROM test_runs WHERE id = %s", (run_id,)).fetchone()
+    return (row["kind"], row["status"]) if row else (None, None)
+
+
+def run_status(run_id):
+    with _connect() as conn:
+        row = conn.execute("SELECT status FROM test_runs WHERE id = %s", (run_id,)).fetchone()
+    return row["status"] if row else None
+
+
+def running_runs():
+    """Every running run (normally at most one)."""
+    if not is_enabled():
+        return []
+    ensure_schema()
+    with _connect() as conn:
+        _expire_stale(conn)
+        return conn.execute(
+            "SELECT id, kind, synced_at, started_at FROM test_runs WHERE status = 'running' ORDER BY id"
+        ).fetchall()
+
+
+def save_batch(run_id, tests, output, errors, plan, progress):
+    """Store one finished batch of an API run: its results, its output, and
+    what is left to do. Results of tests saved before are replaced."""
+    with _connect() as conn:
+        nodeids = [t["nodeid"] for t in tests]
+        if nodeids:
+            conn.execute("DELETE FROM test_results WHERE run_id = %s AND nodeid = ANY(%s)", (run_id, nodeids))
+            with conn.cursor() as cur:
+                cur.executemany(
+                    """
+                    INSERT INTO test_results (run_id, nodeid, module, name, outcome, duration_s,
+                                              message, details, file, markers)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    [(run_id, t["nodeid"], t.get("module"), t["name"], t["outcome"], t.get("duration_s"),
+                      t.get("message"), t.get("details"), t.get("file"), t.get("markers") or [])
+                     for t in tests],
+                )
+        conn.execute(
+            """
+            UPDATE test_runs SET
+                output = right(COALESCE(output, '') || %s, 2000000),
+                errors = NULLIF(right(COALESCE(errors, '') || %s, 200000), ''),
+                plan = %s, progress = CASE WHEN status = 'running' THEN %s ELSE progress END
+            WHERE id = %s
+            """,
+            (output or "", errors or "", json.dumps(plan), json.dumps(progress), run_id),
+        )
+
+
+def finish_batched_run(run_id, status=None, return_code=None):
+    """Close an API run from its saved results. Keeps an abort as aborted.
+
+    status None: no_tests / failed / passed, decided from the results."""
+    with _connect() as conn:
+        counts = conn.execute(
+            """
+            SELECT count(*) AS total,
+                   count(*) FILTER (WHERE outcome = 'passed') AS passed,
+                   count(*) FILTER (WHERE outcome = 'failed') AS failed,
+                   count(*) FILTER (WHERE outcome = 'skipped') AS skipped,
+                   count(*) FILTER (WHERE outcome NOT IN ('passed', 'failed', 'skipped')) AS errors
+            FROM test_results WHERE run_id = %s
+            """,
+            (run_id,),
+        ).fetchone()
+        if status is None:
+            status = ("no_tests" if not counts["total"]
+                      else "failed" if counts["failed"] or counts["errors"] else "passed")
+        conn.execute(
+            """
+            UPDATE test_runs SET
+                status = CASE WHEN status = 'running' THEN %s ELSE status END,
+                finished_at = COALESCE(finished_at, now()),
+                duration_ms = (extract(epoch FROM COALESCE(finished_at, now()) - started_at) * 1000)::int,
+                return_code = %s, total = %s, passed = %s, failed = %s, skipped = %s,
+                errors_count = %s, progress = NULL, synced_at = now()
+            WHERE id = %s
+            """,
+            (status, return_code, counts["total"], counts["passed"], counts["failed"],
+             counts["skipped"], counts["errors"], run_id),
+        )
+        return counts
+
+
+def test_durations(nodeids):
+    """Average duration (s) of each test over its recent runs."""
+    if not nodeids or not is_enabled():
+        return {}
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT nodeid, avg(duration_s) AS d FROM (
+                SELECT nodeid, duration_s,
+                       row_number() OVER (PARTITION BY nodeid ORDER BY run_id DESC) AS n
+                FROM test_results WHERE nodeid = ANY(%s) AND duration_s IS NOT NULL
+            ) r WHERE n <= 5 GROUP BY nodeid
+            """,
+            (list(nodeids),),
+        ).fetchall()
+    return {r["nodeid"]: float(r["d"]) for r in rows}
 
 
 def abort_run(run_id, message):
@@ -483,7 +720,8 @@ def fail_run(run_id, message):
 RUN_COLUMNS = """
     id, started_at, finished_at, duration_ms, status, return_code,
     total, passed, failed, skipped, errors_count, scope_label, trigger,
-    environment, connection_id, connection_name, kind, coverage
+    environment, connection_id, connection_name, kind, coverage,
+    schedule_id, started_by, notes
 """
 
 RUN_STATUSES = {"running", "passed", "failed", "error", "timeout",
@@ -547,11 +785,18 @@ def get_run(run_id):
         run["previous_id"], run["next_id"] = prev, nxt
         run["coverage_classes"] = conn.execute(
             """
-            SELECT name, type, covered, uncovered, percent, uncovered_lines
+            SELECT name, type, covered, uncovered, percent, uncovered_lines, covered_by
             FROM apex_coverage WHERE run_id = %s ORDER BY percent NULLS LAST, name
             """,
             (run_id,),
-        ).fetchall() if run["kind"] == "apex" else []
+        ).fetchall() if run["kind"] in ("apex", "deploy") else []
+        run["known_issues"] = {
+            r["nodeid"]: {"note": r["note"], "link": r["link"]}
+            for r in conn.execute(
+                "SELECT nodeid, note, link FROM known_issues WHERE nodeid = ANY(%s)",
+                ([t["nodeid"] for t in run["tests"]],),
+            ).fetchall()
+        }
         run["changes"] = None
         if run["status"] not in ("running", "aborted"):
             try:
@@ -562,7 +807,7 @@ def get_run(run_id):
 
 
 _COMPLETED = "status NOT IN ('running', 'aborted')"
-_KINDS = ("pytest", "apex")
+_KINDS = ("pytest", "apex", "deploy", "ui")
 
 
 def dashboard_stats(window=30, kind="pytest"):

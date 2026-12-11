@@ -58,12 +58,18 @@ field) run where that setup exists and skip, with the reason, elsewhere.
 |---|---|---|
 | Apex | 15 | The test user may run Apex; test classes and methods are listed (`@TestSetup` excluded); running a class reports every method; results match Salesforce's own run record; coverage per class and trigger; org-wide coverage; running chosen methods only; abort; unknown, malformed and empty choices refused; a failing test shows its message and line (temporary class, Developer Edition orgs and sandboxes only, deleted afterwards) |
 | Authentication | 6 | Token issue, wrong secret, missing / forged token, API version, daily API limit |
-| Lead | 26 | CRUD, SOQL, required fields, invalid email, unknown field, the org's status setup and default, every status settable or guarded, conversion to account / contact / opportunity, converted lead is read-only, a stage gate per status, stage history and follow-up task automation |
+| Lead | 35 | CRUD, SOQL, required fields, invalid email, unknown field, the org's status setup and default, every status settable or guarded, conversion to account / contact / opportunity, converted lead is read-only, a stage gate per status (validation rules), stage history and follow-up task automation, the "Lead Auto Update Status" flow, duplicate rules (same email, same name and company, "save anyway", different people) |
 | Account | 8 | CRUD, child contacts query, cascade delete, bulk create/delete of 25, all-or-none rollback |
 | Contact | 6 | Linked to account, re-parenting, required fields, invalid email, wrong parent type |
 | Opportunity | 7 | Open / Closed Won / Closed Lost, forecast category, pipeline totals by stage, required fields |
 | Case | 3 | Open for a customer, close (closed date), query escalated |
 | Metadata | 8 | Required fields of standard objects, stage values, custom picklists |
+| Access & Sharing | 9 | Per persona in `config/access.yaml` (a Standard User "sales rep"): exact object rights, field rights, no admin permissions, objects the job needs; org-wide defaults decide access to others' records; sharing a private lead gives exactly the shared access and removing it takes it away; owners have full access |
+| Bulk & Volume | 4 | 200 records in one call, all-or-none rollback, Bulk API 2.0 ingest of 1,000 records and a bulk query, the Lead automation handles 200 leads in one save (bulkified triggers) |
+| Products, Price Books & Quotes | 4 | Standard price required first, opportunity amount from line items, products only from the opportunity's price book, quote totals (when Quotes are on) |
+| Campaigns | 3 | Lead and response counts, a lead joins once, child campaigns roll up (needs a Marketing User integration user) |
+| Reports & Dashboards | 4 | The org's reports run without errors, a new report counts new records, dashboards list |
+| Org Health & Limits | 9 | API, storage, async Apex, bulk and email limits have room left; every Apex class compiles; no trigger is switched off; integration user and licences |
 | End-to-end flows | 1 | Lead → qualified → converted to Account, Contact, Opportunity → Qualification (Pursuit) → Closed Won |
 
 **End-to-end use case** (`tests/integration/test_lead_to_won_deal_e2e.py`):
@@ -84,11 +90,22 @@ the `records` fixture (`records.create(...)` cleans up automatically), the
 `tag` fixture with `unique_name()`, and `assert_sf_error(response, status,
 errorCode, message, field)`.
 
-**Known defect found:** each Lead status change runs the Lead automation
-twice: duplicate `Lead_Stage_History__c` rows and duplicate follow-up tasks
-(e.g. two "Complete Initial Discussion" tasks). `tests/api/lead/test_lead_automation.py`
-fails until it is fixed in the org (likely LeadTrigger re-running in the same
-transaction; a static "already ran" guard in the handlers fixes it).
+**Defect found and fixed (dev org):** each Lead status change ran the Lead
+automation twice (duplicate stage-history rows and follow-up tasks). Cause:
+the lead assignment rule, which the REST API applies by default, saves the
+lead again and the after-update trigger fired a second time with the same
+old values. `LeadTriggerGuard` (remembers what each lead looked like last
+time in the transaction) fixes it; `LeadTriggerTest` covers it, including a
+200-lead bulk save. The same fix must be deployed to every org that has the
+Lead automation.
+
+**Screen tests** (`ui_tests/`, Playwright): the home page, the lead list,
+the New Lead form's required fields, the lead page's Convert button and
+status path, and the opportunity page. They sign in with the integration
+user's session through Salesforce's UI bridge (no password), which needs
+the connected app's **web** OAuth scope; without it they are skipped with
+that instruction. They run in GitHub Actions (job `screen-tests`), and the
+results appear in the portal's history as "Screen tests" runs.
 
 ## Apex testing
 
@@ -113,6 +130,59 @@ Salesforce's **75%** deployment minimum.
 - The org's integration user needs the **Author Apex** permission (give it
   through a permission set). **Settings** shows, per org, whether it has it.
 - One run at a time: an Apex run and an API test run never overlap.
+- **Run every test (incl. packages)** (`RunAllTestsInOrg`), **test suites**
+  (the org's Apex Test Suites), single methods, classes, or all local tests.
+- **Would it deploy?** A check-only deployment of the org's own classes and
+  triggers with `RunLocalTests`: Salesforce compiles everything, runs the
+  tests and applies its coverage rules (75% org-wide, every trigger
+  covered), then rolls it all back. Nothing is changed in the org. This is
+  how production orgs are checked safely.
+- Classes that need recompiling, or no longer compile, are still listed
+  (read from their source) and flagged.
+- Coverage is from the run itself (only the chosen methods, only since the
+  run started), with which test methods cover each class. If the org
+  stores aggregate coverage only, or another test run overlapped, the run
+  says so instead of showing misleading numbers. Parallel testing off is
+  noted. **Flow coverage**: which active flows Apex tests exercise.
+- Abort cancels the classes that have not started; Salesforce cannot stop
+  a class that is already running, so the run page says it finishes first.
+- Results arrive even when nobody has the site open (background tick).
+
+## Automation: schedules, alerts, CI, audit
+
+On the **Automation** page:
+
+- **Schedules** - API suites (modules, marker), Apex (local, all, a suite)
+  or a deploy check, daily on chosen days or every few hours, in any time
+  zone. They start with nobody signed in (Vercel cron every minute; a
+  local server ticks every 30 s). **Run now** runs one immediately.
+- **Alerts** - one Slack incoming-webhook or Microsoft Teams
+  workflow/incoming-webhook address (detected from the address; other
+  hosts are refused). Alerts on failure and on recovery (optionally on
+  success), for scheduled/CI runs or all runs. Failures already marked as
+  **known issues** do not alert again.
+- **CI & API tokens** (admins) - tokens for pipelines. A token can start
+  runs and read results, never change setup. `scripts/ci_run.py` starts a
+  run, waits, writes JUnit XML and exits non-zero when tests fail:
+
+      TESTHUB_URL=https://... TESTHUB_TOKEN=sfth_... python scripts/ci_run.py --marker smoke
+      python scripts/ci_run.py --apex            # or --deploy-check
+      python scripts/ci_run.py --import-junit ui-results.xml --label "Screen tests"
+
+  `.github/workflows/ci.yml` runs the smoke suite through the portal and
+  the screen tests on every push to main, nightly and on demand (skipped
+  when the secrets below are not set).
+- **Known issues** (admins) - mark a failing test as known with a note or
+  ticket link; it is tagged on run pages and does not trigger alerts.
+- **Activity** - who signed in, started, stopped or imported runs and
+  changed any setup (orgs, schedules, alerts, tokens), kept 180 days.
+  Sign-in asks for a name. IP addresses are shown to admins only.
+
+**Long suites:** API runs are split into batches of about two minutes;
+each batch runs in its own request and hands the run on, so a run can last
+as long as it needs (the full suite takes about 7 minutes). Stopping a run
+keeps every result that finished. A test that hangs is stopped and
+retried once, then recorded as an error.
 
 ## Production orgs
 
@@ -124,6 +194,10 @@ production org, an admin turns on **Allow tests that create records** for
 that org in Settings (for the server-environment org: set
 `SF_ALLOW_PRODUCTION_WRITES=1`). Pressing **Test** on an org in Settings
 records its edition and production status.
+
+For production, use **Would it deploy?** (check-only, nothing is saved),
+Apex tests (they roll back), and the read-only API modules (Org Health &
+Limits, Reports, Access & Sharing object/field checks, Metadata).
 
 ## 2. Salesforce Orgs and Environment Variables
 
@@ -184,9 +258,16 @@ Check the Salesforce connection:
     python -m pytest portal_tests -q
 
 These check org validation, secret encryption, that test processes never
-receive server secrets, and run-scope input checks. GitHub Actions
-(`.github/workflows/ci.yml`) runs them plus the frontend lint and build on
-every push; it needs no secrets and never calls Salesforce.
+receive server secrets, run-scope input checks, batching and hand-offs,
+schedules, alerts, tokens, deploy checks and imported results. GitHub
+Actions (`.github/workflows/ci.yml`) runs them plus the frontend lint and
+build on every push and pull request. Pushes to main, the nightly run and
+manual runs also test the real org when these repository secrets are set:
+
+| Secret | For |
+|---|---|
+| `TESTHUB_URL`, `TESTHUB_TOKEN` | Smoke tests through the portal; sending screen-test results to it |
+| `SF_LOGIN_URL`, `SF_CLIENT_ID`, `SF_CLIENT_SECRET`, `SF_API_VERSION` | Screen tests (use a sandbox or Developer Edition org) |
 
 ### Dashboard + API
 
@@ -201,9 +282,12 @@ Terminal 2:
     npm run dev
 
 Open http://localhost:5173. Vite forwards `/api` to port 8000.
-Without `DATABASE_URL` everything works except Execution History. To use the
-hosted database locally, add its URL to `.env`
-(`vercel env pull .env.local` downloads it, then copy `DATABASE_URL`).
+Without `DATABASE_URL` everything works except Execution History.
+**Keep local runs out of the live history:** put a separate database in
+`.env.development.local` (read after `.env`, git-ignored), e.g. a Neon
+branch or a second database on the same Neon server. Preview deployments
+should get their own `DATABASE_URL` too (Vercel: Environment Variables,
+scope "Preview").
 
 ## 4. Portal Features
 
@@ -257,9 +341,17 @@ Interactive docs: `/api/docs`
 | POST | `/api/connections/check` | Test unsaved values |
 | GET | `/api/runs?limit&offset&status&kind` | Run history (`kind`: `pytest` or `apex`) |
 | GET | `/api/runs/{id}` | One run with per-test results, output and (Apex) coverage |
-| POST | `/api/runs/{id}/abort` | Stop a running Apex run, keeping what finished |
+| POST | `/api/runs/{id}/abort` | Stop a running run (API, Apex or deploy check), keeping what finished |
+| POST | `/api/runs/import` | Store results of tests run elsewhere: `{"junit_xml": "...", "kind": "ui", "label": "...", "ci_url": "https://..."}` |
+| POST | `/api/apex/deploy-check` | Check-only deployment: `{"connection_id": "3", "test_level": "RunLocalTests"}` |
+| GET, POST, PUT, DELETE | `/api/schedules[/{id}]` | Schedules (changes: admins); `POST /api/schedules/{id}/run` runs one now |
+| GET, PUT | `/api/alerts` | Alert settings; `POST /api/alerts/test` sends a test alert |
+| GET, POST, DELETE | `/api/tokens[/{id}]` | API tokens (admins) |
+| GET, POST, DELETE | `/api/known-issues` | Known issues |
+| GET | `/api/activity?limit&offset` | Activity log |
+| GET | `/api/cron/tick` | Background work (Vercel cron; `Authorization: Bearer $CRON_SECRET` when set) |
 | GET | `/api/apex?connection_id&refresh` | The org's Apex test classes and methods, code coverage, permission |
-| POST | `/api/apex/runs` | Start Apex tests: `{"connection_id": "3", "tests": [{"class_id": "01p...", "methods": []}]}` or `{"run_local_tests": true}` |
+| POST | `/api/apex/runs` | Start Apex tests: `{"connection_id": "3", "tests": [{"class_id": "01p...", "methods": []}]}`, `{"run_local_tests": true}`, `{"run_all": true}` or `{"suite_ids": ["05F..."]}` |
 | GET | `/api/runs/{id}/junit.xml` | JUnit XML export for CI tools |
 | GET | `/api/stats?window=30&kind=pytest` | Dashboard aggregates and trend (`kind=apex` for Apex runs) |
 
@@ -292,12 +384,18 @@ code that is not on GitHub.
 
 **Sign-in:** set `PORTAL_PASSWORD` and `ADMIN_PASSWORD` in Vercel
 (Settings → Environment Variables, Production; mark them Sensitive), then
-redeploy. Without them the portal is open to anyone with the link.
+redeploy. Until `ADMIN_PASSWORD` is set, everything that changes setup
+(orgs, schedules, alerts, tokens, known issues) is locked; with
+`PORTAL_PASSWORD` unset, anyone with the link can view results and run tests.
 
-**Limits:** an API test run must finish within the 300-second Vercel
-function limit (`vercel.json`); for longer suites, run pytest from the
-command line or CI. Apex runs are executed by Salesforce and have no such
-limit (the portal stops following one after two hours).
+**Also set:** `CRON_SECRET` (any long random value; Vercel sends it with
+its cron calls, so nobody else can trigger the background tick), and
+optionally `ALERT_WEBHOOK_URL` instead of saving the alert address in
+Settings.
+
+**Limits:** none for run length: API runs are batched across requests,
+and Apex runs and deploy checks are executed by Salesforce (the portal stops
+following one after two hours). One run at a time.
 
 ## Security
 
@@ -313,8 +411,11 @@ limit (the portal stops following one after two hours).
 
 - Never commit `.env`, `.env.local`, Salesforce credentials, access tokens
   or private keys (all are in `.gitignore` and `.vercelignore`).
-- Until `PORTAL_PASSWORD` / `ADMIN_PASSWORD` are set, anyone with the URL
-  can view run history, run tests and add, edit or delete orgs (secrets
-  can't be read back). Set both, and prefer a sandbox org.
+- Until `ADMIN_PASSWORD` is set, setup changes are locked for everyone;
+  until `PORTAL_PASSWORD` is set, anyone with the URL can view results and
+  run tests. Set both, and prefer a sandbox org.
+- API tokens are stored hashed, shown once, act as members (never admins),
+  and can be revoked; every use is in the activity log.
+- Alerts only go to Slack or Microsoft Teams webhook hosts over https.
 - On production orgs, tests that write records are skipped unless an admin
   allows them for that org.

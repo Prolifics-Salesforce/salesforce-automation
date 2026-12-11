@@ -110,46 +110,63 @@ export function PortalProvider({ children }) {
       liveIdRef.current = run?.id ?? null
       liveKindRef.current = run?.kind ?? null
       setLive(run)
-      // A run started elsewhere just finished: refresh every view.
+      // The run we were following finished on the server: refresh every
+      // view and say how it went.
       if (previous && previous !== run?.id && !activeRunRef.current) {
         setDataVersion(v => v + 1)
-        // Apex runs finish in Salesforce, not in a request of ours: say how it went.
-        if (previousKind === 'apex') api.run(previous).then(announceRun).catch(() => {})
+        if (previousKind) api.run(previous).then(announceRun).catch(() => {})
       }
     } catch {
       // Keep the last known state; the next poll retries.
     }
   }, [announceRun])
 
-  /** Queue Apex tests in Salesforce; progress then arrives through pollLive. */
-  const startApexRun = useCallback(async (body) => {
+  /** Start a run that continues on the server; progress arrives through pollLive. */
+  const follow = useCallback(async (start, { label, queued, failed }) => {
     if (activeRunRef.current || liveIdRef.current) return null
-    // Busy while Salesforce checks and queues the tests (a few seconds).
-    const pending = { label: 'Queuing Apex tests in Salesforce', startedAt: Date.now(), apex: true }
+    const pending = { label, startedAt: Date.now() }
     activeRunRef.current = pending
     setActiveRun(pending)
     try {
-      const run = await api.startApexRun(body)
+      const run = await start()
+      if (run.status !== 'running') {   // no database: the run finished in the request
+        announceRun(run)
+        if (run.db_error) notify({ tone: 'warning', title: 'Run not saved', text: run.db_error })
+        return run
+      }
       liveIdRef.current = run.id
-      liveKindRef.current = 'apex'
+      liveKindRef.current = run.kind
       setLive(run)
-      notify({
-        tone: 'info',
-        title: `Run #${run.id} queued in Salesforce`,
-        text: 'Salesforce runs the Apex tests; progress shows here, and the run keeps going if you leave.',
-        runId: run.id,
-      })
-      bumpData()
+      notify({ tone: 'info', title: `Run #${run.id} ${queued.title}`, text: queued.text, runId: run.id })
       setTimeout(pollLive, 1500)
       return run
     } catch (error) {
-      notify({ tone: 'error', title: 'Could not start Apex tests', text: error.message, duration: 9000 })
+      notify({ tone: 'error', title: failed, text: error.message, duration: 9000 })
       return null
     } finally {
       activeRunRef.current = null
       setActiveRun(null)
+      bumpData()
     }
-  }, [bumpData, notify, pollLive])
+  }, [announceRun, bumpData, notify, pollLive])
+
+  const startApexRun = useCallback(body => follow(() => api.startApexRun(body), {
+    label: 'Queuing Apex tests in Salesforce',
+    queued: { title: 'queued in Salesforce', text: 'Salesforce runs the Apex tests; progress shows here, and the run keeps going if you leave.' },
+    failed: 'Could not start Apex tests',
+  }), [follow])
+
+  const startDeployCheck = useCallback(body => follow(() => api.startDeployCheck(body), {
+    label: 'Sending the deploy check to Salesforce',
+    queued: { title: 'sent to Salesforce', text: 'A check-only deployment: Salesforce compiles and tests the Apex, then rolls it back. Nothing in the org changes.' },
+    failed: 'Could not start the deploy check',
+  }), [follow])
+
+  const startScheduleNow = useCallback(id => follow(() => api.runSchedule(id), {
+    label: 'Starting the scheduled run',
+    queued: { title: 'started', text: 'The run continues on the server; you can leave this page.' },
+    failed: 'Could not start the run',
+  }), [follow])
 
   const abortRun = useCallback(async (id) => {
     try {
@@ -174,38 +191,19 @@ export function PortalProvider({ children }) {
     return () => clearInterval(timer)
   }, [pollLive, watching])
 
-  const startRun = useCallback(async (selection, label) => {
-    if (activeRunRef.current) return null
-    const run = { selection, label, startedAt: Date.now() }
-    activeRunRef.current = run
-    setActiveRun(run)
+  const startRun = useCallback((selection, label) => {
     setRunDialog({ open: false, preset: null })
-    bumpData()
-    setTimeout(pollLive, 700)
-    try {
-      const result = await api.createRun(selection)
-      announceRun(result)
-      if (result.db_error) {
-        notify({ tone: 'warning', title: 'Run not saved', text: result.db_error })
-      }
-      return result
-    } catch (error) {
-      notify({ tone: 'error', title: 'Could not run tests', text: error.message, duration: 9000 })
-      return null
-    } finally {
-      activeRunRef.current = null
-      setActiveRun(null)
-      liveIdRef.current = null
-      setLive(null)
-      bumpData()
-      refreshHealth()
-    }
-  }, [bumpData, notify, refreshHealth, pollLive, announceRun])
+    return follow(() => api.createRun(selection), {
+      label: label || 'Starting tests',
+      queued: { title: 'started', text: 'The tests run on the server in batches; the run keeps going if you leave.' },
+      failed: 'Could not run tests',
+    })
+  }, [follow])
 
   const value = useMemo(() => ({
     health, healthLoaded, refreshHealth,
     session, refreshSession, setSession,
-    activeRun, startRun, live, startApexRun, abortRun,
+    activeRun, startRun, live, startApexRun, startDeployCheck, startScheduleNow, abortRun,
     dataVersion, bumpData,
     toasts, notify, dismissToast,
     runDialog,
@@ -214,7 +212,7 @@ export function PortalProvider({ children }) {
     theme, toggleTheme: () => setTheme(t => (t === 'dark' ? 'light' : 'dark')),
   }), [
     health, healthLoaded, refreshHealth, session, refreshSession, activeRun, live,
-    startRun, startApexRun, abortRun, dataVersion, bumpData, toasts, notify, dismissToast, runDialog, theme,
+    startRun, startApexRun, startDeployCheck, startScheduleNow, abortRun, dataVersion, bumpData, toasts, notify, dismissToast, runDialog, theme,
   ])
 
   return <PortalContext.Provider value={value}>{children}</PortalContext.Provider>

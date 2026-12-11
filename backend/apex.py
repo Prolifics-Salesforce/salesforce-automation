@@ -4,9 +4,10 @@ and code coverage.
 
 Salesforce runs Apex tests asynchronously, often for longer than one
 serverless request may last. So a run is started in one request and then
-advanced by sync(), which the live views call while they poll (/runs/active,
-/runs/{id}); db.claim_sync() lets only one request per interval ask
-Salesforce, however many people are watching.
+advanced by sync(), which the background tick calls every minute (so a run
+finishes and is saved with nobody watching) and the live views call while
+they poll (/runs/active, /runs/{id}); db.claim_sync() lets only one request
+per interval ask Salesforce, however many people are watching.
 """
 
 import threading
@@ -21,6 +22,7 @@ from framework.clients.salesforce_client import SalesforceApiError, SalesforceCl
 from framework.services.apex_test_service import (
     DEPLOY_THRESHOLD, ApexError, ApexTestService, coverage_summary,
 )
+from framework.services.apex_test_service import utc_now
 from framework.utilities.logger import get_logger
 
 
@@ -99,11 +101,16 @@ def catalog(connection_id=None, refresh=False):
             "can_run": svc.can_run_tests(),
             "org_wide_coverage": svc.org_wide_coverage(),
             "threshold": DEPLOY_THRESHOLD,
+            "settings": svc.settings(),
+            "suites": svc.suites(),
+            "flows": svc.flows(),
             "test_classes": classes["test_classes"],
             "code": sorted(
-                [{"name": c["name"], "type": "class", "valid": c["valid"], **_cov(coverage, c["name"])}
+                [{"name": c["name"], "type": "class", "valid": c["valid"], "needs_compile": c["needs_compile"],
+                  **_cov(coverage, c["name"])}
                  for c in classes["code_classes"]]
-                + [{"name": t, "type": "trigger", "valid": True, **_cov(coverage, t)} for t in svc.triggers()],
+                + [{"name": t, "type": "trigger", "valid": True, "needs_compile": False, **_cov(coverage, t)}
+                   for t in svc.triggers()],
                 key=lambda c: (c["percent"] if c["percent"] is not None else -1, c["name"]),
             ),
         }
@@ -140,6 +147,8 @@ def catalog(connection_id=None, refresh=False):
             "code_units": len(code),
             "below_threshold": sum(1 for c in code if c["percent"] is not None and c["percent"] < DEPLOY_THRESHOLD),
             "without_coverage": sum(1 for c in code if c["percent"] is None),
+            "needs_compile": sum(1 for c in data["test_classes"] if c.get("needs_compile"))
+            + sum(1 for c in code if c.get("needs_compile")),
         },
     }
 
@@ -160,7 +169,8 @@ def _test_classes(creds):
     return svc.classes()["test_classes"], svc.can_run_tests()
 
 
-def start(connection_id=None, tests=None, run_local_tests=False, trigger="Portal"):
+def start(connection_id=None, tests=None, run_local_tests=False, trigger="Portal",
+          run_all=False, suite_ids=None, started_by=None, schedule_id=None):
     """Queue Apex tests in the org; returns the portal run id."""
     creds = _creds(connection_id)
     test_classes, can_run = _test_classes(creds)
@@ -170,12 +180,26 @@ def start(connection_id=None, tests=None, run_local_tests=False, trigger="Portal
             "'Author Apex' permission (give it through a permission set)."
         )
     by_id = {c["id"]: c for c in test_classes}
+    suites = []
 
-    if run_local_tests:
+    if run_all:
+        chosen = [{"class_id": c["id"], "class_name": c["name"], "methods": None} for c in test_classes]
+        label = "Apex · all tests (including packages)"
+    elif run_local_tests:
         if not by_id:
             raise ApexError(f"{creds['name']} has no Apex test classes of its own")
         chosen = [{"class_id": c["id"], "class_name": c["name"], "methods": None} for c in test_classes]
         label = "Apex · all local tests"
+    elif suite_ids:
+        known = {s["id"]: s for s in service_for(creds).suites()}
+        suites = [known.get(s) for s in suite_ids]
+        if not all(suites):
+            raise ApexError("Unknown Apex test suite")
+        class_ids = list(dict.fromkeys(c for s in suites for c in s["class_ids"]))
+        chosen = [{"class_id": c, "class_name": by_id[c]["name"], "methods": None} for c in class_ids if c in by_id]
+        if not chosen:
+            raise ApexError("The chosen suite has no test classes")
+        label = "Apex · suite " + ", ".join(s["name"] for s in suites)
     else:
         chosen = []
         for t in tests or []:
@@ -202,13 +226,15 @@ def start(connection_id=None, tests=None, run_local_tests=False, trigger="Portal
     # does not make the run follow the wrong org.
     org_ref = creds.get("db_id") or connections.ENV_ID
     selection = {"kind": "apex", "connection_id": org_ref, "run_local_tests": bool(run_local_tests),
-                 "tests": chosen}
-    run_id = db.start_run(label, selection, trigger, creds.get("environment"), creds, kind="apex")
+                 "run_all": bool(run_all), "suite_ids": [s["id"] for s in suites] or None, "tests": chosen}
+    run_id = db.start_run(label, selection, trigger, creds.get("environment"), creds, kind="apex",
+                          schedule_id=schedule_id, started_by=started_by)
     try:
         svc = service_for(creds)
         job = svc.start(
             tests=[{"class_id": c["class_id"], "methods": c["methods"]} for c in chosen],
-            run_local_tests=run_local_tests,
+            run_local_tests=run_local_tests, run_all=run_all,
+            suite_ids=[s["id"] for s in suites] or None,
         )
     except Exception as exc:
         db.fail_run(run_id, f"Could not start the Apex tests: {exc}")
@@ -223,6 +249,27 @@ def start(connection_id=None, tests=None, run_local_tests=False, trigger="Portal
 
 
 # ---------------------------------------------------------------- sync
+
+def sync_any(run_id, force=False):
+    """Advance a running Apex or deploy-check run; True if it was checked."""
+    from backend import deploycheck
+
+    with db._connect() as conn:
+        row = conn.execute("SELECT kind FROM test_runs WHERE id = %s", (run_id,)).fetchone()
+    if row and row["kind"] == "deploy":
+        return deploycheck.sync(run_id, force)
+    return sync(run_id, force)
+
+
+def abort_any(run_id):
+    from backend import deploycheck
+
+    with db._connect() as conn:
+        row = conn.execute("SELECT kind FROM test_runs WHERE id = %s", (run_id,)).fetchone()
+    if row and row["kind"] == "deploy":
+        return deploycheck.abort(run_id)
+    return abort(run_id)
+
 
 def sync(run_id, force=False):
     """Advance a running Apex run from Salesforce; True if it was checked."""
@@ -275,16 +322,61 @@ def _sync(run_id, row):
     _finish(run_id, row, svc, state, creds)
 
 
+def _run_coverage(run_id, row, svc, state):
+    """This run's own coverage, and warnings about how far it can be trusted."""
+    notes = []
+    class_ids = [q["class_id"] for q in state["queue"]]
+    chosen = {c["class_id"]: c["methods"] for c in (row["selection"] or {}).get("tests") or [] if c.get("methods")}
+    since = row["started_at"]
+    settings = svc.settings()
+    coverage = svc.coverage(class_ids, since=since, methods=chosen or None)
+    if settings.get("aggregate_only") or (not coverage and state["results"]):
+        notes.append({
+            "level": "warning",
+            "text": "This org keeps only combined code coverage (Setup > Apex Test Execution > "
+                    "Options > Store Only Aggregated Code Coverage), so the coverage of this run on its "
+                    "own is not available. Shown instead: the org's current coverage of every class.",
+        })
+        org = svc.coverage_by_class()
+        coverage = sorted(
+            [{"name": n, "type": c["type"], "covered": c["covered"], "uncovered": c["uncovered"],
+              "percent": c["percent"], "uncovered_lines": [], "covered_by": []} for n, c in org.items()],
+            key=lambda c: (c["percent"] if c["percent"] is not None else 101, c["name"]),
+        )
+    else:
+        try:
+            others = svc.other_jobs(row["external_id"], class_ids, since)
+        except Exception:
+            logger.exception("Could not check for other Apex runs during run %s", run_id)
+            others = []
+        if others:
+            notes.append({
+                "level": "warning",
+                "text": f"{len(others)} other Apex test run(s) in Salesforce ran the same test classes "
+                        "while this one did (for example from the Developer Console). Salesforce keeps one "
+                        "coverage record per test method, so some coverage shown may come from those runs.",
+            })
+    if settings.get("parallel_disabled"):
+        notes.append({"level": "info", "text": "This org runs Apex test classes one at a time "
+                      "(Disable Parallel Apex Testing is on), so runs take longer."})
+    return coverage, notes
+
+
 def _finish(run_id, row, svc, state, creds):
     results = state["results"]
-    coverage, summary = [], None
+    coverage, summary, notes = [], None, []
     try:
-        coverage = svc.coverage([q["class_id"] for q in state["queue"]])
+        coverage, notes = _run_coverage(run_id, row, svc, state)
         summary = coverage_summary(coverage)
         summary["org_wide"] = svc.org_wide_coverage()
         summary["threshold"] = DEPLOY_THRESHOLD
     except Exception:
         logger.exception("Could not read coverage for Apex run %s", run_id)
+        notes.append({"level": "warning", "text": "The coverage of this run could not be read from Salesforce."})
+    if state["aborted"]:
+        notes.append({"level": "info", "text": "Stopped from the portal. Salesforce cannot stop a test class "
+                      "that has already started, so classes that were running finished first; classes "
+                      "still waiting were not run."})
 
     counts = Counter(r["outcome"] for r in results)
     failing = counts["failed"] + counts["error"]
@@ -308,8 +400,15 @@ def _finish(run_id, row, svc, state, creds):
     }
     db.finish_run(run_id, run)
     db.save_coverage(run_id, coverage, summary)
+    for note in notes:
+        db.add_note(run_id, note)
     _forget_catalog(creds)
     logger.info("Apex run %s finished: %s", run_id, status)
+    try:
+        from backend import alerts
+        alerts.run_finished(run_id)
+    except Exception:
+        logger.exception("Could not send the alert for run %s", run_id)
 
 
 # --------------------------------------------------------------- abort
@@ -320,7 +419,7 @@ def abort(run_id):
     if not run:
         raise ApexError("Run not found")
     if run["kind"] != "apex":
-        raise ApexError("Only Apex runs can be stopped; API test runs finish within five minutes")
+        raise ApexError("Not an Apex run")
     if run["status"] != "running":
         return {"ok": True, "status": run["status"]}
     if run.get("external_id"):

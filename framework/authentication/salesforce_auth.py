@@ -22,6 +22,7 @@ class SalesforceAuth:
 
         self.access_token = None
         self.instance_url = None
+        self.user_id = None
 
     def authenticate(self):
 
@@ -56,6 +57,8 @@ class SalesforceAuth:
 
             self.access_token = token_data["access_token"]
             self.instance_url = token_data["instance_url"]
+            # Identity URL .../id/<org id>/<user id>: the user tests run as.
+            self.user_id = (token_data.get("id") or "").rstrip("/").split("/")[-1] or None
 
             logger.info(
                 "Salesforce authentication successful"

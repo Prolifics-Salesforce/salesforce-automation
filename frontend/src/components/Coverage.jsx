@@ -54,7 +54,8 @@ export function CoverageTable({ classes, threshold = THRESHOLD, showLines = true
         <tbody>
           {classes.map(c => {
             const lines = c.uncovered_lines || []
-            const expandable = showLines && lines.length > 0
+            const by = c.covered_by || []
+            const expandable = showLines && (lines.length > 0 || by.length > 0)
             const isOpen = open.has(c.name)
             const total = (c.covered ?? 0) + (c.uncovered ?? 0)
             return (
@@ -86,12 +87,25 @@ export function CoverageTable({ classes, threshold = THRESHOLD, showLines = true
                     <td />
                     <td colSpan={3}>
                       <div className="expand-inner">
-                        <div className="muted" style={{ fontSize: 12.5, marginBottom: 8 }}>
-                          {plural(lines.length, 'line')} not run by these tests:
-                        </div>
-                        <div className="line-chips">
-                          {lines.map(n => <span key={n} className="line-chip">{n}</span>)}
-                        </div>
+                        {lines.length > 0 && (
+                          <>
+                            <div className="muted" style={{ fontSize: 12.5, marginBottom: 8 }}>
+                              {plural(lines.length, 'line')} not run by these tests:
+                            </div>
+                            <div className="line-chips">
+                              {lines.map(n => <span key={n} className="line-chip">{n}</span>)}
+                            </div>
+                          </>
+                        )}
+                        {by.length > 0 && (
+                          <div className="covered-by" style={{ marginTop: lines.length ? 12 : 0 }}>
+                            <div className="muted" style={{ fontSize: 12.5, marginBottom: 6 }}>Covered by:</div>
+                            {by.slice(0, 12).map(b => (
+                              <div key={b.test}><span className="mono">{b.test}</span> · {plural(b.lines, 'line')}</div>
+                            ))}
+                            {by.length > 12 && <div>… and {by.length - 12} more test methods</div>}
+                          </div>
+                        )}
                       </div>
                     </td>
                   </tr>

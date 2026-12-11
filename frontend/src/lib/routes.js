@@ -11,6 +11,7 @@ const loaders = {
   settings: () => import('../pages/Settings'),
   testEditor: () => import('../pages/TestEditor'),
   apex: () => import('../pages/Apex'),
+  automation: () => import('../pages/Automation'),
 }
 
 export const Pages = {
@@ -21,6 +22,7 @@ export const Pages = {
   Settings: lazy(loaders.settings),
   TestEditor: lazy(loaders.testEditor),
   Apex: lazy(loaders.apex),
+  Automation: lazy(loaders.automation),
 }
 
 export const RUNS_PAGE_SIZE = 20
@@ -58,6 +60,10 @@ export function prefetchRoute(href) {
     case '/apex':
       loaders.apex()
       prefetchQuery(Q.connections())
+      break
+    case '/automation':
+      loaders.automation()
+      prefetchQuery(Q.schedules())
       break
     case '/settings':
       loaders.settings()

@@ -1,7 +1,8 @@
 import { Fragment, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import {
-  Braces, ChevronRight, Info, Play, PlayCircle, RefreshCw, Search, SearchX, ShieldAlert, TriangleAlert,
+  Braces, ChevronRight, Info, PackageCheck, Play, PlayCircle, RefreshCw, Search, SearchX, ShieldAlert,
+  TriangleAlert, Workflow,
 } from 'lucide-react'
 import { useData, usePortal } from '../context/PortalContext'
 import { api } from '../lib/api'
@@ -30,7 +31,8 @@ function OrgPicker({ value, onChange, connections }) {
 }
 
 export default function Apex() {
-  const { activeRun, live, health, startApexRun, notify } = usePortal()
+  const { activeRun, live, health, startApexRun, startDeployCheck, notify } = usePortal()
+  const [suite, setSuite] = useState('')
   const conns = useData(Q.connections())
   const connections = useMemo(() => conns.data?.connections || [], [conns.data])
   const [picked, setPicked] = useState('')
@@ -124,6 +126,20 @@ export default function Apex() {
 
   const org = data?.org
   const s = data?.summary
+  const suites = data?.suites || []
+  const flows = data?.flows
+  const settings = data?.settings || {}
+  const toCompile = classes.filter(c => c.needs_compile)
+
+  function deployCheck() {
+    if (!window.confirm(
+      `Check whether ${org?.name || 'this org'}'s Apex would deploy to production?\n\n`
+      + 'Salesforce compiles every Apex class and trigger, runs the local tests and applies the production '
+      + 'rules (75% coverage, every trigger covered), then rolls everything back. Nothing in the org changes; '
+      + 'the check is listed in Setup > Deployment Status.',
+    )) return
+    startDeployCheck({ connection_id: orgId || null })
+  }
 
   return (
     <>
@@ -147,6 +163,31 @@ export default function Apex() {
         </div>
       </div>
 
+      {data && (
+        <div className="toolbar-row mb">
+          {suites.length > 0 && (
+            <span className="inline-pick">
+              <select className="select" value={suite} onChange={e => setSuite(e.target.value)} aria-label="Apex test suite">
+                <option value="">Choose a test suite…</option>
+                {suites.map(x => <option key={x.id} value={x.id}>{x.name} ({plural(x.class_ids.length, 'class', 'classes')})</option>)}
+              </select>
+              <button className="btn" disabled={!suite || !canRun} onClick={() => start({ suite_ids: [suite] })}><Play size={14} /> Run suite</button>
+            </span>
+          )}
+          <button
+            className="btn"
+            disabled={!canRun}
+            onClick={() => { if (window.confirm('Run every Apex test in the org, including those of installed packages? This can take much longer.')) start({ run_all: true }) }}
+            title="RunAllTestsInOrg: also the tests of installed managed packages"
+          >
+            <PlayCircle size={14} /> Run every test (incl. packages)
+          </button>
+          <button className="btn" disabled={!canRun} onClick={deployCheck} title="Check-only deployment with tests; nothing is changed">
+            <PackageCheck size={14} /> Would it deploy? (deploy check)
+          </button>
+        </div>
+      )}
+
       {catalog.error && (
         <Alert tone="danger" icon={TriangleAlert}>
           <strong>Could not read Apex from Salesforce.</strong> {catalog.error.message}
@@ -163,6 +204,25 @@ export default function Apex() {
         <Alert tone="info" icon={Info}>
           {live?.id ? <Link className="link" to={`/runs/${live.id}`}>Run #{live.id}</Link> : 'A run'} is in progress.
           One run at a time: new Apex runs can start when it finishes.
+        </Alert>
+      )}
+      {settings.aggregate_only && (
+        <Alert tone="warning" icon={TriangleAlert}>
+          <strong>This org stores only combined code coverage</strong> (Setup › Apex Test Execution › Options ›
+          “Store Only Aggregated Code Coverage”). A run’s own coverage cannot be told apart, so runs show the org’s
+          current coverage instead and say so. Turn the option off for per-run coverage.
+        </Alert>
+      )}
+      {settings.parallel_disabled && (
+        <Alert tone="info" icon={Info}>
+          “Disable Parallel Apex Testing” is on in this org: Salesforce runs one test class at a time, so runs take longer.
+        </Alert>
+      )}
+      {toCompile.length > 0 && (
+        <Alert tone="warning" icon={TriangleAlert}>
+          <strong>{plural(toCompile.length, 'test class', 'test classes')} need{toCompile.length === 1 ? 's' : ''} compiling</strong>
+          {' '}({toCompile.map(c => c.name).join(', ')}): something they use changed. Their methods were read from the source;
+          running them compiles them, or shows the compile error as the result.
         </Alert>
       )}
       {org?.is_production && (
@@ -250,7 +310,7 @@ export default function Apex() {
                             <span className="test-name">{c.name}</span>
                             <span className="muted">{plural(full.methods.length, 'method')}</span>
                             {failing > 0 && <span className="badge failed">{failing} failing</span>}
-                            {!c.valid && <span className="tag flaky" title="Salesforce has no compiled version of this class">Needs compiling</span>}
+                            {(c.needs_compile || !c.valid) && <span className="tag flaky" title="Salesforce has no compiled version of this class; its methods were read from the source">Needs compiling</span>}
                           </button>
                         </td>
                         <td className="num nowrap">
@@ -299,6 +359,37 @@ export default function Apex() {
               </table>
             </div>
           )}
+        </Card>
+      )}
+
+      {flows && flows.flows.length > 0 && (
+        <Card
+          flush
+          className="mb"
+          title={<span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}><Workflow size={15} aria-hidden="true" />Flow coverage</span>}
+          sub={flows.testable
+            ? `${flows.covered} of ${flows.testable} testable active flows were run by Apex tests${flows.percent != null ? ` (${flows.percent}%)` : ''}. Salesforce counts this for flow deployment rules.`
+            : 'Active flows in the org. Screen flows cannot be covered by Apex tests.'}
+        >
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>Flow</th><th>Type</th><th className="num">Elements covered</th><th>Covered by Apex tests</th></tr></thead>
+              <tbody>
+                {flows.flows.map(f => (
+                  <tr key={`${f.api_name}-${f.version}`}>
+                    <td><div style={{ fontWeight: 500 }}>{f.name}</div><div className="muted mono" style={{ fontSize: 12 }}>{f.api_name} · v{f.version}</div></td>
+                    <td>{f.type}</td>
+                    <td className="num">{f.elements_total != null ? `${f.elements_covered} / ${f.elements_total}` : '—'}</td>
+                    <td>
+                      {!f.testable ? <span className="muted">Not testable by Apex</span>
+                        : f.covered ? <span className="badge passed">Yes{f.percent != null ? ` · ${f.percent}%` : ''}</span>
+                        : <span className="badge failed">No</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </Card>
       )}
 

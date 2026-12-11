@@ -7,9 +7,12 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from backend import apex, auth, catalog, connections, custom_tests, db, secretbox
+from backend import (
+    activity, alerts, apex, appsettings, auth, catalog, connections, custom_tests, db, runs,
+    schedules, secretbox, sweeper, tokens, worker,
+)
 from backend.test_runner import DEFAULT_TIMEOUT, run_tests
 from framework.config.settings import settings
 from framework.services.apex_test_service import ApexError
@@ -18,7 +21,7 @@ from framework.utilities.logger import get_logger
 
 logger = get_logger(__name__)
 
-APP_VERSION = "4.0.0"
+APP_VERSION = "5.0.0"
 
 app = FastAPI(
     title="SF TestHub API",
@@ -47,6 +50,12 @@ async def no_store_api_responses(request: Request, call_next):
     if request.url.path.startswith("/api/") and "cache-control" not in response.headers:
         response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.on_event("startup")
+def _start_background_ticker():
+    # Vercel runs the tick from a cron job; a local server ticks itself.
+    worker.start_local_ticker()
 
 
 public = APIRouter(prefix="/api")
@@ -96,6 +105,7 @@ def health_check():
 
 class LoginRequest(BaseModel):
     password: str = Field(..., max_length=256)
+    name: Optional[str] = Field(default=None, max_length=60)
 
 
 def _session(request, role=None):
@@ -106,10 +116,14 @@ def _session(request, role=None):
         "authenticated": authenticated,
         "admin_enabled": auth.admin_enabled(),
         "is_admin": auth.admin_enabled() and role == "admin",
-        # Without ADMIN_PASSWORD anyone with access may manage orgs.
-        "can_manage": role == "admin" or (authenticated and not auth.admin_enabled()),
+        # Only signed-in admins manage the portal, and only once
+        # ADMIN_PASSWORD is set; until then setup is locked for everyone.
+        "can_manage": auth.admin_enabled() and role == "admin",
+        "admin_locked": not auth.admin_enabled(),
+        "locked_message": auth.LOCKED_MESSAGE if not auth.admin_enabled() else None,
         "browser_tests": custom_tests.enabled(),
         "role": role,
+        "name": auth.request_name(request) if role else None,
     }
 
 
@@ -120,13 +134,21 @@ def session(request: Request):
 
 @public.post("/auth/login")
 def login(body: LoginRequest, request: Request, response: Response):
+    ip = activity.client_ip(request)
+    if activity.too_many_failed_logins(ip):
+        raise HTTPException(status_code=429, detail="Too many failed sign-ins. Try again in 15 minutes.")
     role = auth.role_for_password(body.password)
+    name = (body.name or "").strip() or None
     if not role:
         time.sleep(1)  # slow down guessing
+        activity.record(request, "auth.login_failed", detail={"name": name})
         raise HTTPException(status_code=401, detail="Incorrect password")
+    token = auth.create_token(role, name)
+    request.cookies[auth.COOKIE_NAME] = token
+    activity.record(request, "auth.login", detail={"role": role})
     response.set_cookie(
         auth.COOKIE_NAME,
-        auth.create_token(role),
+        token,
         max_age=auth.SESSION_SECONDS,
         httponly=True,
         secure=request.url.scheme == "https"
@@ -138,7 +160,9 @@ def login(body: LoginRequest, request: Request, response: Response):
 
 
 @public.post("/auth/logout")
-def logout(response: Response):
+def logout(request: Request, response: Response):
+    if auth.request_role(request):
+        activity.record(request, "auth.logout")
     response.delete_cookie(auth.COOKIE_NAME, path="/")
     return {"authenticated": False}
 
@@ -179,11 +203,15 @@ def get_config():
             "region": os.getenv("VERCEL_REGION"),
             "python": platform.python_version(),
             "run_timeout_s": DEFAULT_TIMEOUT,
+            "batch_budget_s": worker.BUDGET_S,
+            "background": "Vercel cron, every minute" if os.getenv("VERCEL") else "local ticker, every 30 s",
         },
         "auth_enabled": auth.is_enabled(),
         "admin_enabled": auth.admin_enabled(),
+        "admin_locked": not auth.admin_enabled(),
         "browser_tests": custom_tests.enabled(),
         "settings_key": secretbox.has_dedicated_key(),
+        "alerts": alerts.public_config() if db.is_enabled() else None,
         "connections": len(orgs),
     }
 
@@ -228,7 +256,42 @@ class RunRequest(BaseModel):
     connection_id: Optional[str] = Field(default=None, max_length=20)
 
 
+def _trigger(request):
+    token = getattr(request.state, "api_token", None)
+    return f"API token: {token['name']}" if token else "Portal"
+
+
+def _start(body: RunRequest, request: Request):
+    """Start an API test run in the background; follow it at /runs/{id}."""
+    if not db.is_enabled():
+        return _execute(body)
+    actor, _ = activity.actor_of(request)
+    try:
+        run_id = runs.start_api_run(body.modules, body.nodeids, body.marker, body.connection_id,
+                                    trigger=_trigger(request), started_by=actor)
+    except db.RunInProgress as exc:
+        raise HTTPException(status_code=409, detail=f"Run #{exc.run_id} is still in progress. Wait for it to finish.")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    activity.record(request, "run.started", f"run #{run_id}", {"kind": "pytest"})
+    appsettings_note_url(request)
+    worker.kick(run_id, worker.public_base_url(request), request.headers.get("cookie"))
+    return _iso(db.get_run(run_id))
+
+
+def appsettings_note_url(request):
+    """Remember the portal's address for links in alerts."""
+    try:
+        base = worker.public_base_url(request)
+        if base and not base.startswith("http://127.") and "localhost" not in base:
+            if appsettings.get("portal_url") != base:
+                appsettings.put("portal_url", base)
+    except Exception:
+        logger.exception("Could not remember the portal address")
+
+
 def _execute(body: RunRequest, trigger="Portal"):
+    """Without a database: run in this request (no history, no batching)."""
     try:
         args, label, selection = catalog.build_selection(
             modules=body.modules, marker=body.marker, nodeids=body.nodeids
@@ -286,21 +349,21 @@ def _execute(body: RunRequest, trigger="Portal"):
 
 
 @protected.post("/runs")
-def create_run(body: RunRequest):
-    return _execute(body)
+def create_run(body: RunRequest, request: Request):
+    return _start(body, request)
 
 
 @protected.post("/tests/run-all")
-def execute_all_tests():
+def execute_all_tests(request: Request):
     """Backward-compatible: run the whole suite."""
-    return _execute(RunRequest())
+    return _start(RunRequest(), request)
 
 
 @protected.get("/runs")
 def list_runs(limit: int = 20, offset: int = 0, status: Optional[str] = None, kind: Optional[str] = None):
     if status and status not in db.RUN_STATUSES:
         raise HTTPException(status_code=400, detail="Unknown status filter")
-    if kind and kind not in ("pytest", "apex"):
+    if kind and kind not in ("pytest", "apex", "deploy", "ui"):
         raise HTTPException(status_code=400, detail="Unknown run kind")
     try:
         rows, total = db.list_runs(
@@ -325,7 +388,7 @@ def get_active_run():
         return {"run": None}
     try:
         run = db.active_run()
-        if run and run["kind"] == "apex" and apex.sync(run["id"]):
+        if run and run["kind"] in ("apex", "deploy") and apex.sync_any(run["id"]):
             run = db.active_run()  # Salesforce was just checked
     except Exception as exc:
         logger.exception("Failed to load the active run")
@@ -338,7 +401,7 @@ def get_run(run_id: int):
     _require_db()
     try:
         run = db.get_run(run_id)
-        if run and run["status"] == "running" and run["kind"] == "apex" and apex.sync(run_id):
+        if run and run["status"] == "running" and run["kind"] in ("apex", "deploy") and apex.sync_any(run_id):
             run = db.get_run(run_id)
     except Exception as exc:
         logger.exception("Failed to load test run %s", run_id)
@@ -349,12 +412,83 @@ def get_run(run_id: int):
 
 
 @protected.post("/runs/{run_id}/abort")
-def abort_run(run_id: int):
+def abort_run(run_id: int, request: Request):
     _require_db()
+    kind, status = db.run_kind_status(run_id)
+    if not kind:
+        raise HTTPException(status_code=404, detail="Run not found")
     try:
-        return apex.abort(run_id)
+        if kind in ("apex", "deploy"):
+            result = apex.abort_any(run_id)
+        else:
+            # The worker sees the new status within a few seconds, stops
+            # pytest and keeps the results that finished.
+            stopped = db.abort_run(run_id, "Stopped from the portal")
+            result = {"ok": True, "status": "aborted" if stopped else status, "stopped": stopped}
     except ApexError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    activity.record(request, "run.aborted", f"run #{run_id}")
+    return result
+
+
+# ------------------------------------------------------------ background
+
+@public.post("/internal/work/{run_id}")
+def internal_work(run_id: int, request: Request):
+    """A worker request the server sent itself (see backend/worker.py)."""
+    if not db.is_enabled() or not worker.valid_work_token(run_id, request.headers.get("x-worker-token")):
+        raise HTTPException(status_code=403, detail="Not allowed")
+    outcome = worker.drive(run_id)
+    if outcome == "continue":
+        worker.kick(run_id, worker.public_base_url(request), request.headers.get("cookie"))
+    return {"run_id": run_id, "outcome": outcome}
+
+
+@public.get("/cron/tick")
+def cron_tick(request: Request):
+    """Vercel cron (every minute): background work. Safe to call at any time:
+    it only does work that is due, and each job is claimed first."""
+    secret = os.getenv("CRON_SECRET")
+    if secret and request.headers.get("authorization") != f"Bearer {secret}":
+        raise HTTPException(status_code=401, detail="Not allowed")
+    report = worker.tick()
+    return {"ok": True, "report": {k: (v if isinstance(v, (str, int, list, dict)) else str(v))
+                                   for k, v in report.items()}}
+
+
+class ImportRequest(BaseModel):
+    junit_xml: str = Field(min_length=1, max_length=6_000_000)
+    kind: str = Field(default="ui", max_length=20)
+    label: Optional[str] = Field(default=None, max_length=200)
+    connection_id: Optional[str] = Field(default=None, max_length=20)
+    ci_url: Optional[str] = Field(default=None, max_length=500)
+
+
+@protected.post("/runs/import")
+def import_results(body: ImportRequest, request: Request):
+    """Results of tests run elsewhere (screen tests in CI) as a JUnit XML report."""
+    _require_db()
+    from backend import imports
+    connection = None
+    if body.connection_id:
+        try:
+            org = connections.get_public(body.connection_id)
+        except ValueError:
+            org = None
+        if not org:
+            raise HTTPException(status_code=400, detail="Unknown org")
+        connection = {"db_id": org["id"] if org.get("source") == "database" else None,
+                      "name": org.get("name"), "environment": org.get("environment")}
+    if body.ci_url and not body.ci_url.startswith("https://"):
+        raise HTTPException(status_code=400, detail="ci_url must be an https address")
+    actor, _ = activity.actor_of(request)
+    try:
+        run_id = imports.import_run(body.junit_xml, kind=body.kind, label=body.label, connection=connection,
+                                    trigger=_trigger(request), started_by=actor, ci_url=body.ci_url)
+    except imports.BadReport as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    activity.record(request, "run.imported", f"run #{run_id}", {"kind": body.kind})
+    return _iso(db.get_run(run_id))
 
 
 @protected.get("/runs/{run_id}/junit.xml")
@@ -447,11 +581,13 @@ def check_connection(conn_id: str):
 
 
 @admin.post("/connections")
-def create_connection(body: ConnectionBody):
+def create_connection(body: ConnectionBody, request: Request):
     try:
-        return connections.create(body.model_dump(exclude_none=True))
+        created = connections.create(body.model_dump(exclude_none=True))
     except ValueError as exc:
         raise _bad_request(exc)
+    activity.record(request, "org.created", created.get("name"))
+    return created
 
 
 @admin.post("/connections/check")
@@ -463,29 +599,48 @@ def check_draft_connection(body: ConnectionBody, id: Optional[int] = None):
 
 
 @admin.put("/connections/{conn_id}")
-def update_connection(conn_id: int, body: ConnectionBody):
+def update_connection(conn_id: int, body: ConnectionBody, request: Request):
+    changes = body.model_dump(exclude_unset=True)
     try:
-        return connections.update(conn_id, body.model_dump(exclude_unset=True))
+        updated = connections.update(conn_id, changes)
     except ValueError as exc:
         raise _bad_request(exc)
+    detail = {k: ("(changed)" if k == "client_secret" else v) for k, v in changes.items()}
+    activity.record(request, "org.updated", updated.get("name"), detail)
+    return updated
 
 
 @admin.post("/connections/{conn_id}/default")
-def default_connection(conn_id: int):
+def default_connection(conn_id: int, request: Request):
     try:
         connections.set_default(conn_id)
     except ValueError as exc:
         raise _bad_request(exc)
+    activity.record(request, "org.default", f"org #{conn_id}")
     return {"ok": True}
 
 
 @admin.delete("/connections/{conn_id}")
-def delete_connection(conn_id: int):
+def delete_connection(conn_id: int, request: Request):
     try:
         connections.delete(conn_id)
     except ValueError as exc:
         raise _bad_request(exc)
+    activity.record(request, "org.deleted", f"org #{conn_id}")
     return {"ok": True}
+
+
+@admin.post("/connections/{conn_id}/sweep")
+def sweep_connection(conn_id: str, request: Request, older_than_hours: int = 1):
+    """Delete test records left behind in this org (see backend/sweeper.py)."""
+    if db.running_runs():
+        raise HTTPException(status_code=409, detail="Wait for the current run to finish first")
+    try:
+        deleted = sweeper.sweep_org(conn_id, max(0, min(older_than_hours, 72)))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Clean-up failed: {exc}")
+    activity.record(request, "org.swept", f"org {conn_id}", deleted)
+    return {"ok": True, "deleted": deleted, "total": sum(deleted.values())}
 
 
 # ------------------------------------------------------------- Apex tests
@@ -497,8 +652,15 @@ class ApexTestChoice(BaseModel):
 
 class ApexRunRequest(BaseModel):
     connection_id: Optional[str] = Field(default=None, max_length=20)
-    tests: List[ApexTestChoice] = Field(default_factory=list, max_length=500)
+    tests: List[ApexTestChoice] = Field(default_factory=list, max_length=2000)
     run_local_tests: bool = False
+    run_all: bool = False
+    suite_ids: List[str] = Field(default_factory=list, max_length=50)
+
+
+class DeployCheckRequest(BaseModel):
+    connection_id: Optional[str] = Field(default=None, max_length=20)
+    test_level: str = Field(default="RunLocalTests", max_length=30)
 
 
 @protected.get("/apex")
@@ -514,19 +676,44 @@ def apex_catalog(connection_id: Optional[str] = None, refresh: bool = False):
 
 
 @protected.post("/apex/runs")
-def start_apex_run(body: ApexRunRequest):
+def start_apex_run(body: ApexRunRequest, request: Request):
     """Queue Apex tests in Salesforce; follow the run at /runs/{id}."""
     _require_db()
+    actor, _ = activity.actor_of(request)
     try:
-        run_id = apex.start(
+        run_id = runs.start_apex_run(
             body.connection_id,
             tests=[t.model_dump() for t in body.tests],
             run_local_tests=body.run_local_tests,
+            run_all=body.run_all,
+            suite_ids=body.suite_ids,
+            trigger=_trigger(request),
+            started_by=actor,
         )
     except db.RunInProgress as exc:
         raise HTTPException(status_code=409, detail=f"Run #{exc.run_id} is still in progress. Wait for it to finish.")
     except ApexError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    activity.record(request, "run.started", f"run #{run_id}", {"kind": "apex"})
+    appsettings_note_url(request)
+    return _iso(db.get_run(run_id))
+
+
+@protected.post("/apex/deploy-check")
+def start_deploy_check(body: DeployCheckRequest, request: Request):
+    """Check-only deployment of the org's own Apex with its tests: would it
+    deploy? Salesforce rolls it back; nothing in the org changes."""
+    _require_db()
+    actor, _ = activity.actor_of(request)
+    try:
+        run_id = runs.start_deploy_check(body.connection_id, trigger=_trigger(request), started_by=actor,
+                                         test_level=body.test_level)
+    except db.RunInProgress as exc:
+        raise HTTPException(status_code=409, detail=f"Run #{exc.run_id} is still in progress. Wait for it to finish.")
+    except ApexError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    activity.record(request, "run.started", f"run #{run_id}", {"kind": "deploy"})
+    appsettings_note_url(request)
     return _iso(db.get_run(run_id))
 
 
@@ -573,29 +760,242 @@ def analyse_custom_test(body: AnalyseBody):
 
 
 @admin.post("/custom-tests")
-def create_custom_test(body: CustomTestBody):
+def create_custom_test(body: CustomTestBody, request: Request):
     _browser_tests_on()
     try:
-        return custom_tests.create(body.module, body.filename, body.content, body.description)
+        created = custom_tests.create(body.module, body.filename, body.content, body.description)
     except ValueError as exc:
         raise _bad_request(exc)
+    activity.record(request, "test.created", f"{body.module}/{body.filename}")
+    return created
 
 
 @admin.put("/custom-tests/{test_id}")
-def update_custom_test(test_id: int, body: CustomTestBody):
+def update_custom_test(test_id: int, body: CustomTestBody, request: Request):
     _browser_tests_on()
     try:
-        return custom_tests.update(test_id, body.module, body.filename, body.content, body.description)
+        updated = custom_tests.update(test_id, body.module, body.filename, body.content, body.description)
     except ValueError as exc:
         raise _bad_request(exc)
+    activity.record(request, "test.updated", f"{body.module}/{body.filename}")
+    return updated
 
 
 @admin.delete("/custom-tests/{test_id}")
-def delete_custom_test(test_id: int):
+def delete_custom_test(test_id: int, request: Request):
     try:
         custom_tests.delete(test_id)
     except ValueError as exc:
         raise _bad_request(exc)
+    activity.record(request, "test.deleted", f"custom test #{test_id}")
+    return {"ok": True}
+
+
+# ------------------------------------------------------------- schedules
+
+class ScheduleBody(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=80)
+    kind: Optional[str] = Field(default=None, max_length=10)
+    selection: Optional[dict] = None
+    connection_id: Optional[str] = Field(default=None, max_length=20)
+    frequency: Optional[dict] = None
+    timezone: Optional[str] = Field(default=None, max_length=60)
+    enabled: Optional[bool] = None
+
+
+@protected.get("/schedules")
+def list_schedules():
+    return {"schedules": schedules.list_all(), "database_enabled": db.is_enabled()}
+
+
+@admin.post("/schedules")
+def create_schedule(body: ScheduleBody, request: Request):
+    _require_db()
+    actor, _ = activity.actor_of(request)
+    try:
+        created = schedules.create(body.model_dump(exclude_none=True), created_by=actor)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    activity.record(request, "schedule.created", created["name"], {"when": created["description"]})
+    return created
+
+
+@admin.put("/schedules/{schedule_id}")
+def update_schedule(schedule_id: int, body: ScheduleBody, request: Request):
+    try:
+        updated = schedules.update(schedule_id, body.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise _bad_request(exc)
+    activity.record(request, "schedule.updated", updated["name"], body.model_dump(exclude_none=True))
+    return updated
+
+
+@admin.delete("/schedules/{schedule_id}")
+def delete_schedule(schedule_id: int, request: Request):
+    try:
+        name = schedules.delete(schedule_id)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    activity.record(request, "schedule.deleted", name)
+    return {"ok": True}
+
+
+@protected.post("/schedules/{schedule_id}/run")
+def run_schedule_now(schedule_id: int, request: Request):
+    """Start a schedule's run now (its regular times are unchanged)."""
+    try:
+        s = schedules.get(schedule_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    actor, _ = activity.actor_of(request)
+    try:
+        run_id = runs.start_from_selection(s["kind"], s["selection"], s["connection_id"],
+                                           f"Schedule: {s['name']} (run now)", started_by=actor,
+                                           schedule_id=s["id"])
+    except db.RunInProgress as exc:
+        raise HTTPException(status_code=409, detail=f"Run #{exc.run_id} is still in progress. Wait for it to finish.")
+    except (ValueError, ApexError) as exc:
+        raise _bad_request(exc)
+    schedules.record_manual_run(s["id"], run_id)
+    activity.record(request, "run.started", f"run #{run_id}", {"schedule": s["name"]})
+    if s["kind"] == "pytest":
+        worker.kick(run_id, worker.public_base_url(request), request.headers.get("cookie"))
+    return _iso(db.get_run(run_id))
+
+
+# ------------------------------------------------------------- API tokens
+
+class TokenBody(BaseModel):
+    name: str = Field(..., max_length=60)
+
+
+@admin.get("/tokens")
+def list_tokens():
+    return {"tokens": [_iso(t) for t in tokens.list_all()]}
+
+
+@admin.post("/tokens")
+def create_token(body: TokenBody, request: Request):
+    _require_db()
+    actor, _ = activity.actor_of(request)
+    try:
+        created = tokens.create(body.name, created_by=actor)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    activity.record(request, "token.created", created["name"])
+    return _iso(created)
+
+
+@admin.delete("/tokens/{token_id}")
+def revoke_token(token_id: int, request: Request):
+    try:
+        name = tokens.revoke(token_id)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    activity.record(request, "token.revoked", name)
+    return {"ok": True}
+
+
+# ----------------------------------------------------------------- alerts
+
+class AlertsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")   # a misspelt field must not "save" silently
+
+    webhook: Optional[str] = Field(default=None, max_length=1000)
+    clear_webhook: bool = False
+    scope: Optional[str] = Field(default=None, max_length=12)
+    on_failure: Optional[bool] = None
+    on_recovery: Optional[bool] = None
+    on_success: Optional[bool] = None
+
+
+@protected.get("/alerts")
+def get_alerts():
+    _require_db()
+    return alerts.public_config()
+
+
+@admin.put("/alerts")
+def save_alerts(body: AlertsBody, request: Request):
+    _require_db()
+    try:
+        saved = alerts.save_config(body.model_dump(exclude={"webhook", "clear_webhook"}),
+                                   webhook=body.webhook, clear_webhook=body.clear_webhook)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    detail = body.model_dump(exclude={"webhook"}, exclude_none=True)
+    if body.webhook:
+        detail["webhook"] = saved.get("address_hint")
+    activity.record(request, "alerts.updated", None, detail)
+    return saved
+
+
+@admin.post("/alerts/test")
+def test_alert(request: Request):
+    _require_db()
+    try:
+        alerts.send_test()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    activity.record(request, "alerts.test")
+    return {"ok": True}
+
+
+# ----------------------------------------------------------- activity log
+
+@protected.get("/activity")
+def list_activity(request: Request, limit: int = 50, offset: int = 0, action: Optional[str] = None):
+    rows, total = activity.recent(max(1, min(limit, 200)), max(0, offset), action)
+    admin_view = auth.can_manage(request)
+    # IP addresses are for admins only.
+    return {"total": total, "items": [_iso({**r, "ip": r["ip"] if admin_view else None}) for r in rows]}
+
+
+# ----------------------------------------------------------- known issues
+
+class KnownIssueBody(BaseModel):
+    nodeid: str = Field(..., max_length=500)
+    note: str = Field(..., min_length=3, max_length=500)
+    link: Optional[str] = Field(default=None, max_length=500)
+
+
+@protected.get("/known-issues")
+def list_known_issues():
+    if not db.is_enabled():
+        return {"items": []}
+    db.ensure_schema()
+    with db._connect() as conn:
+        rows = conn.execute("SELECT * FROM known_issues ORDER BY created_at DESC").fetchall()
+    return {"items": [_iso(r) for r in rows]}
+
+
+@admin.post("/known-issues")
+def add_known_issue(body: KnownIssueBody, request: Request):
+    _require_db()
+    if body.link and not body.link.startswith(("https://", "http://")):
+        raise HTTPException(status_code=400, detail="The link must start with https://")
+    actor, _ = activity.actor_of(request)
+    with db._connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO known_issues (nodeid, note, link, created_by) VALUES (%s, %s, %s, %s)
+            ON CONFLICT (nodeid) DO UPDATE SET note = EXCLUDED.note, link = EXCLUDED.link,
+                created_by = EXCLUDED.created_by, created_at = now()
+            """,
+            (body.nodeid, body.note.strip(), body.link, actor),
+        )
+    activity.record(request, "known_issue.marked", body.nodeid, {"note": body.note})
+    return {"ok": True}
+
+
+@admin.delete("/known-issues")
+def remove_known_issue(nodeid: str, request: Request):
+    _require_db()
+    with db._connect() as conn:
+        row = conn.execute("DELETE FROM known_issues WHERE nodeid = %s RETURNING nodeid", (nodeid,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Not marked as a known issue")
+    activity.record(request, "known_issue.cleared", nodeid)
     return {"ok": True}
 
 

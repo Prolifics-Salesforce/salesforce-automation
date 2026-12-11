@@ -14,8 +14,9 @@ from framework.utilities.logger import get_logger
 
 logger = get_logger(__name__)
 
-# Serverless functions must answer before their time limit, so keep the
-# pytest run below it (Vercel maxDuration is set to 300s in vercel.json).
+# One pytest process must finish within one serverless invocation (Vercel
+# maxDuration is 300s in vercel.json). Longer runs are split into batches by
+# backend/worker.py, so this only limits a single batch.
 DEFAULT_TIMEOUT = int(os.getenv("TEST_RUN_TIMEOUT", "270"))
 
 # How often live progress is read and reported while pytest runs.
@@ -92,12 +93,15 @@ class _Progress:
         }
 
 
-def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None, on_progress=None):
+def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None, on_progress=None,
+              should_stop=None):
     """Run pytest with the given (already validated) arguments.
 
     extra_env:   Salesforce credentials of the selected connection.
     on_progress: called with a progress snapshot (about once a second)
                  while the tests run, for live views.
+    should_stop: called about once a second; returning True stops pytest
+                 (the run was aborted). Finished results are kept.
     """
     from backend import custom_tests
 
@@ -109,7 +113,9 @@ def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None, on_prog
     started_at = datetime.now(timezone.utc)
     t0 = time.monotonic()
 
-    with tempfile.TemporaryDirectory() as tmp:
+    # ignore_cleanup_errors: on Windows a just-killed pytest can still hold
+    # its log files for a moment; the results must be kept regardless.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
 
         results_path = Path(tmp) / "results.json"
         progress_path = Path(tmp) / "progress.jsonl"
@@ -136,7 +142,7 @@ def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None, on_prog
              open(Path(tmp) / "stderr.txt", "w+", encoding="utf-8", errors="replace") as err_fh:
 
             proc = subprocess.Popen(command, cwd=root, stdout=out_fh, stderr=err_fh, env=env)
-            timed_out = False
+            timed_out = stopped = False
             while True:
                 try:
                     return_code = proc.wait(timeout=PROGRESS_INTERVAL_S)
@@ -148,6 +154,17 @@ def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None, on_prog
                     proc.wait()
                     return_code = -1
                     timed_out = True
+                    break
+                try:
+                    stop_now = bool(should_stop and should_stop())
+                except Exception:
+                    logger.exception("Could not check whether the run was stopped")
+                    stop_now = False
+                if stop_now:
+                    proc.kill()
+                    proc.wait()
+                    return_code = -2
+                    stopped = True
                     break
                 if on_progress and progress.read():
                     try:
@@ -164,6 +181,8 @@ def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None, on_prog
             logger.error("Pytest execution timed out after %ss", timeout)
             errors = (errors + "\n" if errors else "") + f"Test execution exceeded the {timeout}-second limit."
             status = "timeout"
+        elif stopped:
+            status = "aborted"
         else:
             status = _STATUS_BY_EXIT_CODE.get(return_code, "error")
 
@@ -173,7 +192,7 @@ def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None, on_prog
                 tests = json.loads(results_path.read_text("utf-8"))
             except ValueError:
                 logger.exception("Could not read pytest results file")
-        elif timed_out:
+        elif timed_out or stopped:
             # Keep what finished before the limit.
             progress.read()
             tests = [
@@ -192,6 +211,7 @@ def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None, on_prog
     )
 
     return {
+        "current": progress.current if (timed_out or stopped) else None,
         "started_at": started_at,
         "finished_at": datetime.now(timezone.utc),
         "duration_ms": duration_ms,

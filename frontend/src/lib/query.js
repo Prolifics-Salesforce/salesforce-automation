@@ -59,6 +59,11 @@ export const Q = {
   run: id => [`run:${id}`, () => api.run(id)],
   config: () => ['config', () => api.config()],
   connections: () => ['connections', () => api.connections()],
+  schedules: () => ['schedules', () => api.schedules()],
+  tokens: () => ['tokens', () => api.tokens()],
+  alerts: () => ['alerts', () => api.alerts()],
+  activity: (page = 1) => [`activity:${page}`, () => api.activity({ limit: 50, offset: (page - 1) * 50 })],
+  knownIssues: () => ['known-issues', () => api.knownIssues()],
   customTest: id => [`custom-test:${id}`, () => api.customTest(id)],
 }
 

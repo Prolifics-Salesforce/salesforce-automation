@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import {
   CircleCheck, CircleX, Cloud, Database, Eye, EyeOff, KeyRound, Loader, LogIn,
-  Pencil, Plug, Plus, Server, ShieldAlert, ShieldCheck, Star, Trash2, TriangleAlert,
+  Eraser, Lock, Pencil, Plug, Plus, Server, ShieldAlert, ShieldCheck, Star, Trash2, TriangleAlert,
 } from 'lucide-react'
 import { useData, usePortal } from '../context/PortalContext'
 import { api } from '../lib/api'
@@ -162,6 +162,7 @@ function ConnectionForm({ initial, onClose, onSaved }) {
 function AdminSignIn() {
   const { refreshSession, notify } = usePortal()
   const [password, setPassword] = useState('')
+  const [name, setName] = useState(() => localStorage.getItem('testhub-name') || '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -169,7 +170,8 @@ function AdminSignIn() {
     e.preventDefault()
     setBusy(true); setError('')
     try {
-      const s = await api.login(password)
+      const s = await api.login(password, name.trim())
+      localStorage.setItem('testhub-name', name.trim())
       if (!s.is_admin) { setError('That password does not give admin access.'); return }
       await refreshSession()
       notify({ tone: 'success', title: 'Signed in as admin', duration: 3000 })
@@ -186,6 +188,7 @@ function AdminSignIn() {
         <strong>Sign in as admin to add or change orgs and tests.</strong>
         <div className="muted" style={{ fontSize: 12.5 }}>Anyone can run tests; only admins can change setup.</div>
       </div>
+      <input className="input" placeholder="Your name" value={name} onChange={e => setName(e.target.value)} autoComplete="name" maxLength={60} aria-label="Your name" />
       <input className="input" type="password" placeholder="Admin password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" aria-label="Admin password" />
       <button className="btn primary" disabled={busy || !password}>{busy ? <Loader size={14} className="spin" /> : <LogIn size={14} />} Sign in</button>
       {error && <span className="cell-fail" style={{ fontSize: 13, flexBasis: '100%' }}>{error}</span>}
@@ -280,6 +283,24 @@ function ConnectionRow({ c, canManage, onEdit, onChanged }) {
                 <Star size={13} /> Default
               </button>
             )}
+            {(production !== true || c.allow_writes) && (
+              <button
+                className="btn sm ghost"
+                disabled={!!busy}
+                title="Delete records named 'TestHub …' that the tests created over an hour ago and left behind (for example when a run was stopped). The portal also does this every hour."
+                onClick={() => {
+                  if (window.confirm(`Delete leftover test records in ${c.name}?\n\nOnly records named "TestHub …", created by this org's integration user more than an hour ago.`)) {
+                    act('sweep', async () => {
+                      const out = await api.sweepConnection(c.id, 1)
+                      notify({ tone: 'success', title: out.total ? `Deleted ${out.total} leftover test record${out.total === 1 ? '' : 's'}` : 'No leftover test records', duration: 4000 })
+                      return out
+                    })
+                  }
+                }}
+              >
+                {busy === 'sweep' ? <Loader size={13} className="spin" /> : <Eraser size={13} />} Clean up
+              </button>
+            )}
             <button className="btn sm ghost icon" onClick={() => onEdit(c)} aria-label={`Edit ${c.name}`} title="Edit"><Pencil size={13} /></button>
             <button
               className="btn sm ghost icon"
@@ -328,6 +349,10 @@ export default function Settings() {
           </div>
         )}
       </div>
+
+      {session?.admin_locked && (
+        <Alert tone="warning" icon={Lock}>{session.locked_message}</Alert>
+      )}
 
       <Card
         className="mb"
@@ -381,8 +406,14 @@ export default function Settings() {
                   ? <span className="badge passed"><ShieldCheck size={13} aria-hidden="true" />Password protected</span>
                   : <span className="badge skipped"><ShieldAlert size={13} aria-hidden="true" />Open to anyone with the link</span>}
               </dd>
-              <dt>Managing orgs</dt>
-              <dd>{c.admin_enabled ? 'Admins only' : 'Anyone with the link'}</dd>
+              <dt>Changing setup</dt>
+              <dd>
+                {c.admin_enabled
+                  ? 'Admins only'
+                  : <span className="badge skipped"><Lock size={13} aria-hidden="true" />Locked until ADMIN_PASSWORD is set</span>}
+              </dd>
+              <dt>Who did what</dt>
+              <dd><a className="link" href="/automation?tab=activity">Activity log</a></dd>
               <dt>Browser test editor</dt>
               <dd>
                 {c.browser_tests
@@ -422,7 +453,8 @@ export default function Settings() {
             <dl className="kv">
               <dt>Platform</dt><dd>{c.runtime.platform}{c.runtime.region ? ` · ${c.runtime.region}` : ''}</dd>
               <dt>Python</dt><dd className="mono">{c.runtime.python}</dd>
-              <dt>Run time limit</dt><dd>{c.runtime.run_timeout_s} s per run</dd>
+              <dt>Long runs</dt><dd>Split into batches of about {c.runtime.batch_budget_s} s; no limit on the whole run</dd>
+              <dt>Background work</dt><dd>{c.runtime.background}</dd>
               <dt>Portal version</dt><dd className="mono">v{c.app_version}</dd>
               <dt>API docs</dt><dd><a className="link" href="/api/docs" target="_blank" rel="noreferrer">/api/docs</a></dd>
             </dl>

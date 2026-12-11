@@ -28,6 +28,14 @@ export function formatTime(iso) {
 export function relativeTime(iso) {
   if (!iso) return '—'
   const diff = (Date.now() - new Date(iso).getTime()) / 1000
+  if (diff < -45) {
+    // In the future (next scheduled run).
+    const ahead = -diff
+    if (ahead < 3600) return `in ${Math.round(ahead / 60)} min`
+    if (ahead < 86400) return `in ${Math.round(ahead / 3600)} h`
+    if (ahead < 86400 * 7) return `in ${Math.round(ahead / 86400)} d`
+    return formatDateTime(iso)
+  }
   if (diff < 45) return 'just now'
   if (diff < 3600) return `${Math.round(diff / 60)} min ago`
   if (diff < 86400) return `${Math.round(diff / 3600)} h ago`

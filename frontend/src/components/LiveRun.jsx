@@ -15,7 +15,8 @@ export function LivePanel({ run }) {
   const c = p.counts || {}
   const failed = (c.failed || 0) + (c.error || 0)
   const recent = results.slice(-5).reverse()
-  const apex = run?.kind === 'apex'
+  const apex = run?.kind === 'apex' || run?.kind === 'deploy'
+  const batches = p.batches > 1 ? ` · batch ${Math.min(p.batch || 1, p.batches)} of ${p.batches}` : ''
   const classes = Object.entries(p.classes || {})
   const ticks = total
     ? Array.from({ length: Math.max(total, done) }, (_, i) => (results[i] ? results[i][1] : i === done ? 'current' : ''))
@@ -25,7 +26,7 @@ export function LivePanel({ run }) {
     <div className="live" role="status" aria-live="polite" aria-label={`Run ${run.id}: ${done} of ${total ?? 'unknown'} tests done`}>
       <div className="live-row">
         <span className="live-pill">LIVE</span>
-        <span className="deck-label">Run #{run.id} · {run.scope_label || 'tests'}</span>
+        <span className="deck-label">Run #{run.id} · {run.scope_label || 'tests'}{batches}</span>
       </div>
       <div className="live-row">
         <div className="live-count">{done}<span>/{total ?? '—'}</span></div>
@@ -42,6 +43,7 @@ export function LivePanel({ run }) {
         {p.current ? <>running <b>{short(p.current)}</b></>
           : total == null ? 'collecting tests'
           : done >= total ? `saving ${plural(done, 'result')}`
+          : run?.kind === 'deploy' ? (p.deploy_status === 'Pending' ? 'queued in Salesforce' : 'compiling and testing in Salesforce')
           : apex ? 'queued in Salesforce'
           : 'starting next test'}
       </div>

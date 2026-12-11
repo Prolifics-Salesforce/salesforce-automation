@@ -6,3 +6,4 @@ fastapi
 uvicorn
 psycopg[binary]>=3.2
 cryptography>=43
+tzdata

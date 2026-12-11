@@ -1,0 +1,43 @@
+# Who may do what in the org: checked by tests/api/security/test_access.py.
+#
+# Each persona is a real user in the org, found by a Username pattern (SQL
+# LIKE). Tests for a persona the org does not have are skipped. Change this
+# file when access is meant to change; an unplanned change then fails a test.
+#
+# objects: the exact object rights the persona has, from its profile and
+#   permission sets: C create, R read, E edit, D delete, V view all, M modify all.
+#   "" means no access. Objects not listed are not checked.
+# fields: field -> "read" | "edit" | "none".
+# must_not_have: system permissions that would make the persona an admin.
+# should_see: objects the persona needs to do the job; missing read access
+#   is reported as a failure (a gap in the org's setup).
+
+personas:
+  sales_rep:
+    user: "testhub.salesrep.%@example.com"
+    description: Sales rep (Standard User profile, no permission sets)
+    objects:
+      Lead: CRED
+      Account: CRED
+      Contact: CRED
+      Opportunity: CRED
+      Case: CRE
+      Campaign: R
+      Product2: R
+      Pricebook2: R
+    fields:
+      Lead.AnnualRevenue: edit
+      Lead.Rating: edit
+      Lead.Service_Interest__c: edit
+      Lead.Disqualification_Reason__c: edit
+      Lead.Marketing_Owner__c: edit
+      Opportunity.Amount: edit
+      Account.AnnualRevenue: edit
+    must_not_have:
+      - ModifyAllData
+      - ViewAllData
+      - AuthorApex
+      - ManageUsers
+      - CustomizeApplication
+    should_see:
+      - Lead_Stage_History__c

@@ -39,6 +39,12 @@ MODULE_LABELS = {
     "metadata": "Metadata Validation",
     "authentication": "Authentication",
     "integration": "End-to-end flows",
+    "security": "Access & Sharing",
+    "bulk": "Bulk & Volume",
+    "catalog": "Products, Price Books & Quotes",
+    "campaign": "Campaigns",
+    "reports": "Reports & Dashboards",
+    "org": "Org Health & Limits",
 }
 
 

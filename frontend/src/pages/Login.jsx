@@ -7,6 +7,7 @@ import { Alert } from '../components/ui'
 export default function Login() {
   const { refreshSession, refreshHealth, bumpData } = usePortal()
   const [password, setPassword] = useState('')
+  const [name, setName] = useState(() => localStorage.getItem('testhub-name') || '')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -15,7 +16,8 @@ export default function Login() {
     setBusy(true)
     setError('')
     try {
-      await api.login(password)
+      await api.login(password, name.trim())
+      localStorage.setItem('testhub-name', name.trim())
       await refreshSession()
       refreshHealth()
       bumpData()
@@ -34,16 +36,27 @@ export default function Login() {
           <span>TestHub <span className="brand-sub">/ Salesforce</span></span>
         </div>
         <h1>Sign in</h1>
-        <p>Enter the portal password to continue.</p>
+        <p>Enter the portal password to continue. Your name is shown on the runs you start and the changes you make.</p>
         {error && <Alert tone="danger">{error}</Alert>}
         <form onSubmit={submit}>
+          <label className="field">
+            Your name
+            <input
+              className="input"
+              autoComplete="name"
+              maxLength={60}
+              placeholder="e.g. Priya"
+              value={name}
+              onChange={e => setName(e.target.value)}
+            />
+          </label>
           <label className="field">
             Password
             <input
               className="input"
               type="password"
               autoComplete="current-password"
-              autoFocus
+              autoFocus={!!name}
               required
               value={password}
               onChange={e => setPassword(e.target.value)}

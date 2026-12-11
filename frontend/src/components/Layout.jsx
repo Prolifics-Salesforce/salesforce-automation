@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useRef, useState } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router'
 import {
-  Braces, Check, FlaskConical, History, LayoutDashboard, LogOut, Moon, Play,
+  Braces, CalendarClock, Check, FlaskConical, History, LayoutDashboard, LogOut, Moon, Play,
   Search, Server, Sun,
 } from 'lucide-react'
 import { usePortal } from '../context/PortalContext'
@@ -18,6 +18,7 @@ const NAV = [
   { to: '/runs', label: 'Runs', icon: History, title: 'Test runs' },
   { to: '/tests', label: 'Tests', icon: FlaskConical, title: 'Test cases' },
   { to: '/apex', label: 'Apex', icon: Braces, title: 'Apex tests' },
+  { to: '/automation', label: 'Automation', icon: CalendarClock, title: 'Schedules, alerts and CI' },
   { to: '/settings', label: 'Settings', icon: Server, title: 'Settings' },
 ]
 

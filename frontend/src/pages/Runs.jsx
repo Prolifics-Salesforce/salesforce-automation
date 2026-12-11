@@ -19,7 +19,10 @@ const KINDS = [
   { value: '', label: 'All runs' },
   { value: 'pytest', label: 'API tests' },
   { value: 'apex', label: 'Apex tests' },
+  { value: 'deploy', label: 'Deploy checks' },
+  { value: 'ui', label: 'Screen tests' },
 ]
+const KIND_TAG = { apex: 'Apex', deploy: 'Deploy check', ui: 'Screens' }
 
 export default function Runs() {
   const { openRunDialog, activeRun, live, health } = usePortal()
@@ -117,11 +120,14 @@ export default function Runs() {
                       <td><StatusBadge status={r.status} /></td>
                       <td>
                         <div style={{ fontWeight: 500 }}>
-                          {r.kind === 'apex' && <span className="tag kind-tag" style={{ marginRight: 6 }}>Apex</span>}
-                          {r.kind === 'apex' ? (r.scope_label || '').replace(/^Apex · /, '') : r.scope_label || 'Full suite'}
-                          {r.kind === 'apex' && r.coverage?.percent != null && <span className="muted" style={{ fontWeight: 400 }}> · {r.coverage.percent}% coverage</span>}
+                          {KIND_TAG[r.kind] && <span className="tag kind-tag" style={{ marginRight: 6 }}>{KIND_TAG[r.kind]}</span>}
+                          {(r.scope_label || 'Full suite').replace(/^(Apex|Deploy check) · /, '')}
+                          {(r.kind === 'apex' || r.kind === 'deploy') && r.coverage?.percent != null && <span className="muted" style={{ fontWeight: 400 }}> · {r.coverage.percent}% coverage</span>}
                         </div>
-                        <div className="muted" style={{ fontSize: 12 }}>{r.connection_name || r.trigger || '—'}{r.environment ? ` · ${r.environment.toUpperCase()}` : ''}</div>
+                        <div className="muted" style={{ fontSize: 12 }}>
+                          {r.connection_name || '—'}{r.environment ? ` · ${r.environment.toUpperCase()}` : ''}
+                          {r.started_by ? ` · ${r.started_by}` : r.trigger && r.trigger !== 'Portal' ? ` · ${r.trigger}` : ''}
+                        </div>
                       </td>
                       <td className="nowrap" title={formatDateTime(r.started_at)}>
                         {relativeTime(r.started_at)}

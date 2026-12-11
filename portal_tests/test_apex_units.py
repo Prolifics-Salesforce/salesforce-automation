@@ -29,6 +29,8 @@ class FakeResponse:
 class FakeSF:
     """Answers SOQL by the object queried, records writes."""
     api = "/services/data/v66.0"
+    api_version = "v66.0"
+    base_url = "https://acme.my.salesforce.com"
 
     def __init__(self, tables=None, post=None, tooling=None):
         self.tables = tables or {}
@@ -93,27 +95,109 @@ def symbol_table(class_annotations=(), methods=()):
                         for n, ann, mods in methods]}
 
 
+BROKEN_SOURCE = """
+@IsTest
+private class BrokenTest {
+    // @IsTest static void commentedOut() {}
+    @TestSetup static void data() { insert new Account(Name = '@IsTest static void notReal()'); }
+    @IsTest static void stillListed() { Missing.call(); }
+    static testMethod void legacyStyle() {}
+    private static void helper() {}
+}
+"""
+
+
+class ClassOrg:
+    """An org's ApexClass rows: standard query, tooling SymbolTable, Body."""
+
+    def __init__(self, classes):
+        self.classes = {c["Id"]: c for c in classes}
+        self.tooling_calls = 0
+        self.body_calls = 0
+
+    def _ids(self, soql):
+        import re
+        return re.findall(r"'(01p[A-Za-z0-9]+)'", soql)
+
+    def standard(self, soql):
+        if "Body" in soql:
+            self.body_calls += 1
+            return [{"Id": i, "Body": self.classes[i].get("Body")} for i in self._ids(soql)]
+        return [{k: c[k] for k in ("Id", "Name", "IsValid", "LastModifiedDate")} for c in self.classes.values()]
+
+    def tooling(self, soql):
+        self.tooling_calls += 1
+        return [{"Id": i, "SymbolTable": self.classes[i].get("SymbolTable")} for i in self._ids(soql)]
+
+    def sf(self):
+        return FakeSF(tables={"ApexClass": self.standard}, tooling={"ApexClass": self.tooling})
+
+
+def apex_class(cid, name, table=None, body=None, valid=True, modified="2026-01-01T00:00:00.000+0000"):
+    return {"Id": cid, "Name": name, "IsValid": valid, "LastModifiedDate": modified, "SymbolTable": table, "Body": body}
+
+
+@pytest.fixture(autouse=True)
+def fresh_parse_cache():
+    svc_mod._parsed.clear()
+    yield
+    svc_mod._parsed.clear()
+
+
 def test_classes_split_tests_from_code_and_exclude_setup_methods():
-    rows = [
-        {"Id": CLASS_ID, "Name": "PursuitServiceTest", "Status": "Active", "SymbolTable": symbol_table(
+    org = ClassOrg([
+        apex_class(CLASS_ID, "PursuitServiceTest", symbol_table(
             ["IsTest"], [("setup", ["TestSetup"], ["static"]), ("one", ["IsTest"], ["static"]),
-                         ("helper", [], ["private"]), ("legacy", [], ["static", "testMethod"])])},
-        {"Id": "01pg800000HChKMAA1", "Name": "PursuitService", "Status": "Active",
-         "SymbolTable": symbol_table([], [("run", [], ["public"])])},
-        {"Id": "01pg800000HChKNAA1", "Name": "Broken", "Status": "Active", "SymbolTable": None},
-    ]
-    out = ApexTestService(FakeSF(tooling={"ApexClass": rows})).classes()
+                         ("helper", [], ["private"]), ("legacy", [], ["static", "testMethod"])])),
+        apex_class("01pg800000HChKMAA1", "PursuitService", symbol_table([], [("run", [], ["public"])])),
+    ])
+    out = ApexTestService(org.sf()).classes()
     [test] = out["test_classes"]
     assert test["methods"] == ["one", "legacy"]
     assert test["setup_methods"] == ["setup"]
-    assert [c["name"] for c in out["code_classes"]] == ["PursuitService", "Broken"]
-    assert out["code_classes"][1]["valid"] is False
+    assert test["read_from"] == "symbol table" and test["needs_compile"] is False
+    assert [c["name"] for c in out["code_classes"]] == ["PursuitService"]
 
 
 def test_annotation_names_are_case_insensitive():
-    rows = [{"Id": CLASS_ID, "Name": "T", "Status": "Active",
-             "SymbolTable": symbol_table(["isTest"], [("m", ["ISTEST"], [])])}]
-    assert ApexTestService(FakeSF(tooling={"ApexClass": rows})).classes()["test_classes"][0]["methods"] == ["m"]
+    org = ClassOrg([apex_class(CLASS_ID, "T", symbol_table(["isTest"], [("m", ["ISTEST"], [])]))])
+    assert ApexTestService(org.sf()).classes()["test_classes"][0]["methods"] == ["m"]
+
+
+def test_class_needing_recompile_is_still_listed_from_its_source():
+    """IsValid false: Salesforce gives no symbol table; the source is read instead."""
+    org = ClassOrg([apex_class("01pg800000HChKNAA1", "BrokenTest", None, BROKEN_SOURCE, valid=False)])
+    [test] = ApexTestService(org.sf()).classes()["test_classes"]
+    assert test["methods"] == ["stillListed", "legacyStyle"]
+    assert test["setup_methods"] == ["data"]
+    assert test["needs_compile"] is True and test["valid"] is False and test["read_from"] == "source"
+
+
+def test_source_parser_ignores_comments_and_strings():
+    is_test, methods, setup = svc_mod.methods_from_source(BROKEN_SOURCE)
+    assert is_test and "commentedOut" not in methods and "notReal" not in methods
+
+
+def test_code_class_without_tests_is_not_a_test_class():
+    assert svc_mod.methods_from_source("public class Svc { public void run() {} }")[0] is False
+
+
+def test_unchanged_classes_are_parsed_once():
+    org = ClassOrg([apex_class(CLASS_ID, "T", symbol_table(["IsTest"], [("m", ["IsTest"], [])]))])
+    ApexTestService(org.sf()).classes()
+    ApexTestService(org.sf()).classes()
+    assert org.tooling_calls == 1
+    org.classes[CLASS_ID]["LastModifiedDate"] = "2026-02-01T00:00:00.000+0000"   # edited: read again
+    ApexTestService(org.sf()).classes()
+    assert org.tooling_calls == 2
+
+
+def test_big_orgs_are_read_in_chunks():
+    """One symbol-table query per 50 classes, so no URL is too long."""
+    org = ClassOrg([apex_class(f"01pg8000000{i:04d}AAA", f"C{i}", symbol_table([], [])) for i in range(120)])
+    out = ApexTestService(org.sf()).classes()
+    assert len(out["code_classes"]) == 120
+    assert org.tooling_calls == 3
 
 
 # ------------------------------------------------------------ starting
@@ -132,6 +216,31 @@ def test_start_all_local_tests():
     sf = FakeSF(post=FakeResponse(200, JOB))
     ApexTestService(sf).start(run_local_tests=True)
     assert sf.posts[0][1] == {"testLevel": "RunLocalTests", "skipCodeCoverage": False}
+
+
+def test_start_every_test_including_packages():
+    sf = FakeSF(post=FakeResponse(200, JOB))
+    ApexTestService(sf).start(run_all=True)
+    assert sf.posts[0][1] == {"testLevel": "RunAllTestsInOrg", "skipCodeCoverage": False}
+
+
+def test_start_suites():
+    sf = FakeSF(post=FakeResponse(200, JOB))
+    ApexTestService(sf).start(suite_ids=["05Fg80000000001AAA", "05Fg80000000002AAA"])
+    assert sf.posts[0][1] == {"suiteids": "05Fg80000000001AAA,05Fg80000000002AAA", "skipCodeCoverage": False}
+
+
+def test_bad_suite_id_is_refused():
+    with pytest.raises(ApexError):
+        ApexTestService(FakeSF()).start(suite_ids=["05F' OR Id != '"])
+
+
+def test_suites_list_their_classes():
+    sf = FakeSF(tooling={
+        "ApexTestSuite": [{"Id": "05Fg80000000001AAA", "TestSuiteName": "Smoke"}],
+        "TestSuiteMembership": [{"ApexTestSuiteId": "05Fg80000000001AAA", "ApexClassId": CLASS_ID}],
+    })
+    assert ApexTestService(sf).suites() == [{"id": "05Fg80000000001AAA", "name": "Smoke", "class_ids": [CLASS_ID]}]
 
 
 def test_start_refusal_shows_salesforce_message():
@@ -259,6 +368,34 @@ def test_summary_counts_classes_below_75_percent():
     assert coverage_summary([])["percent"] is None
 
 
+def test_coverage_names_the_test_methods_that_covered_each_class():
+    rows = [
+        {**cov_row("Svc", [1, 2], [3, 4]), "ApexTestClass": {"Name": "SvcTest"}, "TestMethodName": "a"},
+        {**cov_row("Svc", [1, 2, 3], [4]), "ApexTestClass": {"Name": "SvcTest"}, "TestMethodName": "b"},
+    ]
+    [svc] = merge_coverage(rows)
+    assert svc["covered_by"] == [{"test": "SvcTest.b", "lines": 3}, {"test": "SvcTest.a", "lines": 2}]
+
+
+def test_coverage_is_limited_to_this_run_and_the_chosen_methods():
+    from datetime import datetime, timezone
+    rows = [
+        {**cov_row("Svc", [1], [2]), "ApexTestClassId": CLASS_ID, "TestMethodName": "chosen"},
+        {**cov_row("Svc", [2], [1]), "ApexTestClassId": CLASS_ID, "TestMethodName": "not_chosen"},
+    ]
+    sf = FakeSF(tooling={"ApexCodeCoverage": rows})
+    started = datetime(2026, 12, 1, 10, 0, 0, tzinfo=timezone.utc)
+    [svc] = ApexTestService(sf).coverage([CLASS_ID], since=started, methods={CLASS_ID: ["chosen"]})
+    assert (svc["covered"], svc["uncovered_lines"]) == (1, [2])
+    assert "SystemModstamp >= 2026-12-01T09:58:00Z" in sf.queries[0]
+
+
+def test_coverage_of_many_classes_is_read_in_chunks():
+    sf = FakeSF(tooling={"ApexCodeCoverage": []})
+    ApexTestService(sf).coverage([f"01pg8000000{i:04d}AAA" for i in range(51)])
+    assert len(sf.queries) == 2
+
+
 def test_coverage_query_uses_validated_ids_only():
     sf = FakeSF(tooling={"ApexCodeCoverage": []})
     with pytest.raises(ApexError):
@@ -363,12 +500,17 @@ class FakeDB:
     def __init__(self):
         self.runs, self.coverage = {}, {}
 
-    def start_run(self, label, selection, trigger, environment, creds, kind):
+    def start_run(self, label, selection, trigger, environment, creds, kind, plan=None, schedule_id=None,
+                  started_by=None):
         run_id = len(self.runs) + 1
         self.runs[run_id] = {"id": run_id, "status": "running", "kind": kind, "scope_label": label,
-                             "selection": selection, "progress": None, "external_id": None,
+                             "selection": selection, "progress": None, "external_id": None, "notes": [],
+                             "started_by": started_by, "schedule_id": schedule_id,
                              "started_at": datetime.now(timezone.utc) - timedelta(seconds=30)}
         return run_id
+
+    def add_note(self, run_id, note):
+        self.runs[run_id]["notes"].append(note)
 
     def set_external_id(self, run_id, job, progress):
         self.runs[run_id].update(external_id=job, progress=progress)
@@ -410,19 +552,37 @@ TEST_CLASSES = [{"id": CLASS_ID, "name": "PursuitServiceTest", "methods": ["one"
 
 
 class FakeService:
-    def __init__(self, states, coverage=None):
+    def __init__(self, states, coverage=None, settings=None, others=(), suites=()):
         self.states, self.started, self.aborted = list(states), [], []
         self.cov = coverage or []
+        self.coverage_calls = []
+        self._settings = settings or {"aggregate_only": False, "parallel_disabled": False}
+        self.others, self._suites = list(others), list(suites)
+        self.options = []
 
-    def start(self, tests, run_local_tests):
+    def start(self, tests, run_local_tests, run_all=False, suite_ids=None):
         self.started.append((tests, run_local_tests))
+        self.options.append({"run_all": run_all, "suite_ids": suite_ids})
         return JOB
 
     def status(self, job):
         return self.states.pop(0) if len(self.states) > 1 else self.states[0]
 
-    def coverage(self, ids):
+    def coverage(self, ids, since=None, methods=None):
+        self.coverage_calls.append({"ids": ids, "since": since, "methods": methods})
         return self.cov
+
+    def settings(self):
+        return self._settings
+
+    def suites(self):
+        return self._suites
+
+    def other_jobs(self, job, ids, since):
+        return self.others
+
+    def coverage_by_class(self):
+        return {"PursuitService": {"covered": 9, "uncovered": 1, "percent": 90.0, "type": "class"}}
 
     def org_wide_coverage(self):
         return 41
@@ -438,6 +598,9 @@ def lifecycle(monkeypatch):
     monkeypatch.setattr(portal_apex, "_creds", lambda cid: {"name": "Dev org", "db_id": None, "environment": "dev",
                                                             "login_url": "https://a.my.salesforce.com", "client_id": "x"})
     monkeypatch.setattr(portal_apex, "_test_classes", lambda creds: (TEST_CLASSES, True))
+    monkeypatch.setattr(portal_apex, "_forget_catalog", lambda creds: None)
+    import backend.alerts
+    monkeypatch.setattr(backend.alerts, "run_finished", lambda run_id: None)
     state = {}
 
     def use(service):
@@ -502,7 +665,7 @@ def test_salesforce_refusal_marks_the_run_as_error(lifecycle):
     fake_db, use = lifecycle
     svc = use(FakeService([RUNNING]))
 
-    def refuse(tests, run_local_tests):
+    def refuse(*args, **kwargs):
         raise ApexError("INVALID_INPUT")
     svc.start = refuse
     with pytest.raises(portal_apex.ApexError):
@@ -579,7 +742,7 @@ def test_abort_stops_the_job_and_keeps_finished_results(lifecycle, monkeypatch):
 def test_only_apex_runs_can_be_aborted(lifecycle):
     fake_db, _ = lifecycle
     fake_db.runs[1] = {"id": 1, "kind": "pytest", "status": "running"}
-    with pytest.raises(portal_apex.ApexError, match="Only Apex runs"):
+    with pytest.raises(portal_apex.ApexError, match="Not an Apex run"):
         portal_apex.abort(1)
 
 

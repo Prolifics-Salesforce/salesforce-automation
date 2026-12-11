@@ -42,7 +42,8 @@ function ChangeColumn({ label, items, tone, onPick }) {
 export default function RunDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
-  const { openRunDialog, activeRun, live, notify, startApexRun, abortRun } = usePortal()
+  const { openRunDialog, activeRun, live, notify, startApexRun, startDeployCheck, abortRun, session } = usePortal()
+  const canManage = !!session?.can_manage
   const [stopping, setStopping] = useState(false)
   const run = useData(Q.run(id))
   const catalog = useData(Q.tests())
@@ -113,13 +114,45 @@ export default function RunDetail() {
     })
   }
 
-  const isApex = r?.kind === 'apex'
+  // Deploy checks report Apex tests and coverage the same way as Apex runs.
+  const isApex = r?.kind === 'apex' || r?.kind === 'deploy'
+  const isDeploy = r?.kind === 'deploy'
+  const imported = !!r?.selection?.imported
+  const known = r?.known_issues || {}
+
+  async function markKnown(t) {
+    const note = window.prompt(
+      `Why does ${t.name} fail? The note is shown with this test in every run, and its failures no longer send alerts on their own.`,
+      known[t.nodeid]?.note || '',
+    )
+    if (!note || note.trim().length < 3) return
+    const link = window.prompt('Link to a ticket (optional, https://…)', known[t.nodeid]?.link || '') || null
+    try {
+      await api.markKnown({ nodeid: t.nodeid, note: note.trim(), link: link?.trim() || null })
+      notify({ tone: 'success', title: 'Marked as a known issue', duration: 3000 })
+      reload()
+    } catch (e) {
+      notify({ tone: 'error', title: 'Could not mark it', text: e.message })
+    }
+  }
+
+  async function clearKnown(t) {
+    try {
+      await api.clearKnown(t.nodeid)
+      reload()
+    } catch (e) {
+      notify({ tone: 'error', title: 'Could not clear it', text: e.message })
+    }
+  }
 
   // Apex: the classes chosen for the run, by name, to re-run some of them.
   function apexRerun(failedOnly) {
     const sel = r.selection || {}
     const body = { connection_id: sel.connection_id || null }
+    if (isDeploy) return startDeployCheck({ ...body, test_level: sel.test_level || 'RunLocalTests' })
     if (!failedOnly) {
+      if (sel.run_all) return startApexRun({ ...body, run_all: true })
+      if (sel.suite_ids?.length) return startApexRun({ ...body, suite_ids: sel.suite_ids })
       if (sel.run_local_tests) return startApexRun({ ...body, run_local_tests: true })
       return startApexRun({ ...body, tests: (sel.tests || []).map(t => ({ class_id: t.class_id, methods: t.methods || [] })) })
     }
@@ -221,12 +254,22 @@ export default function RunDetail() {
           <button className="btn icon" disabled={!nextId} onClick={() => navigate(`/runs/${nextId}`)} aria-label="Next run" title="Next run (→)">
             <ChevronRight size={16} />
           </button>
-          {isRunning && isApex && (
-            <button className="btn danger" onClick={stop} disabled={stopping} title="Stop the Apex classes that have not finished">
+          {isRunning && (
+            <button
+              className="btn danger"
+              onClick={stop}
+              disabled={stopping}
+              title={isDeploy ? 'Cancel the deploy check in Salesforce'
+                : isApex ? 'Stop the Apex classes that have not started; a class already running finishes first'
+                : 'Stop the tests now; results so far are kept'}
+            >
               <Square size={13} /> {stopping ? 'Stopping…' : 'Abort'}
             </button>
           )}
-          {failedIds.length > 0 && !isRunning && (
+          {imported && r.selection?.ci_url && (
+            <a className="btn" href={r.selection.ci_url} target="_blank" rel="noreferrer">Open CI run</a>
+          )}
+          {failedIds.length > 0 && !isRunning && !isDeploy && !imported && (
             <button
               className="btn"
               disabled={busy}
@@ -237,9 +280,11 @@ export default function RunDetail() {
               <RotateCcw size={14} /> Re-run failed
             </button>
           )}
-          <button className="btn primary" disabled={busy || isRunning} onClick={rerun}>
-            <RotateCcw size={14} /> Re-run
-          </button>
+          {!imported && (
+            <button className="btn primary" disabled={busy || isRunning} onClick={rerun}>
+              <RotateCcw size={14} /> Re-run
+            </button>
+          )}
         </div>
       </div>
 
@@ -249,6 +294,11 @@ export default function RunDetail() {
         </section>
       )}
       {r.status === 'aborted' && <Alert tone="warning">{r.errors || 'This run did not finish.'}</Alert>}
+      {(r.notes || []).length > 0 && (
+        <div className="notes">
+          {r.notes.map((n, i) => <Alert key={i} tone={n.level === 'warning' ? 'warning' : 'info'}>{n.text}</Alert>)}
+        </div>
+      )}
       {r.status === 'error' && r.errors && <Alert tone="danger">{r.errors}</Alert>}
       {productionSkips > 0 && (
         <Alert tone="warning" icon={ShieldAlert}>
@@ -273,8 +323,11 @@ export default function RunDetail() {
           <div><dt>Finished</dt><dd>{formatDateTime(r.finished_at)}</dd></div>
           <div><dt>Org · environment</dt><dd>{r.connection_name || 'Default'} · <span style={{ textTransform: 'uppercase' }}>{r.environment || '—'}</span></dd></div>
           <div>
-            <dt>{isApex ? 'Trigger · Salesforce job' : 'Trigger · exit code'}</dt>
-            <dd>{r.trigger || 'Portal'} · <span className="mono">{isApex ? (r.external_id || '—') : (r.return_code ?? '—')}</span></dd>
+            <dt>{isDeploy ? 'Started by · deployment' : isApex ? 'Started by · Salesforce job' : 'Started by · exit code'}</dt>
+            <dd>
+              {r.started_by || r.trigger || 'Portal'}{r.trigger && r.trigger !== 'Portal' && r.trigger !== r.started_by ? ` (${r.trigger})` : ''}
+              {' · '}<span className="mono">{isApex ? (r.external_id || '—') : (r.return_code ?? '—')}</span>
+            </dd>
           </div>
         </dl>
       </Card>
@@ -426,7 +479,12 @@ export default function RunDetail() {
                               )}
                             </td>
                             <td>
-                              <div className="test-name">{t.name}</div>
+                              <div className="test-name">
+                                {t.name}
+                                {known[t.nodeid] && t.outcome !== 'passed' && (
+                                  <span className="tag flaky" style={{ marginLeft: 6 }} title={known[t.nodeid].note}>Known issue</span>
+                                )}
+                              </div>
                               {!isApex && <div className="test-file">{t.file}</div>}
                               {!open && t.message && t.outcome !== 'passed' && <div className="failure-message">{t.message}</div>}
                             </td>
@@ -439,7 +497,20 @@ export default function RunDetail() {
                               <td />
                               <td colSpan={4}>
                                 <div className="expand-inner">
+                                  {known[t.nodeid] && (
+                                    <Alert tone="info">
+                                      <b>Known issue:</b> {known[t.nodeid].note}
+                                      {known[t.nodeid].link && <> · <a className="link" href={known[t.nodeid].link} target="_blank" rel="noreferrer">ticket</a></>}
+                                      {known[t.nodeid].created_by && <span className="muted"> (marked by {known[t.nodeid].created_by})</span>}
+                                    </Alert>
+                                  )}
                                   {t.message && <div className="failure-message" style={{ marginBottom: 10 }}>{t.message}</div>}
+                                  {canManage && t.outcome !== 'passed' && t.outcome !== 'skipped' && (
+                                    <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+                                      <button className="btn sm" onClick={() => markKnown(t)}>{known[t.nodeid] ? 'Edit known-issue note' : 'Mark as known issue'}</button>
+                                      {known[t.nodeid] && <button className="btn sm ghost" onClick={() => clearKnown(t)}>Clear</button>}
+                                    </div>
+                                  )}
                                   {t.details
                                     ? <pre className="code-block">{t.details}</pre>
                                     : <div className="muted" style={{ fontSize: 12 }}>{isApex ? 'No stack trace recorded.' : 'No traceback recorded.'}</div>}
