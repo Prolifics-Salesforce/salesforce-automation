@@ -1,18 +1,12 @@
-import { useState } from 'react'
-import { KeyRound, LogOut } from 'lucide-react'
+import { LogOut } from 'lucide-react'
 import { SignIn, useAuth, useClerk, useUser } from '@clerk/react'
-import { usePortal } from '../context/PortalContext'
 import { Brand } from './Login'
 
 // Each person signs in with their own Clerk account.
-export default function ClerkLogin({ PasswordLogin }) {
-  const { session } = usePortal()
+export default function ClerkLogin() {
   const { isSignedIn } = useAuth()
   const { user } = useUser()
   const clerk = useClerk()
-  const [usePassword, setUsePassword] = useState(false)
-
-  if (usePassword) return <PasswordLogin onBack={() => setUsePassword(false)} />
 
   if (isSignedIn) {
     // Signed in to Clerk, but the portal did not accept the account.
@@ -40,11 +34,6 @@ export default function ClerkLogin({ PasswordLogin }) {
       <div className="login-clerk">
         <Brand />
         <SignIn routing="hash" />
-        {session?.password_login && (
-          <button className="btn ghost sm" onClick={() => setUsePassword(true)}>
-            <KeyRound size={13} /> Sign in with the portal password instead
-          </button>
-        )}
       </div>
     </div>
   )

@@ -231,8 +231,8 @@ Copy `.env.example` to `.env` and fill it in. Never commit `.env`.
 | `CLERK_ADMIN_EMAILS` | No | Emails that are always admin (for the first admin) |
 | `CLERK_ALLOWED_DOMAINS` | No | Only these email domains get in, e.g. `prolifics.com` |
 | `CLERK_AUTHORIZED_PARTIES` | No | Site addresses allowed to use Clerk tokens (default: the site itself) |
-| `PORTAL_PASSWORD` | Optional | Shared password for everyone (works alongside Clerk until removed) |
-| `ADMIN_PASSWORD` | Optional | Shared admin password (works alongside Clerk until removed) |
+| `PORTAL_PASSWORD` | Optional | Shared password for everyone; only used when Clerk is not set up |
+| `ADMIN_PASSWORD` | Optional | Shared admin password; only used when Clerk is not set up |
 | `SF_ALLOW_PRODUCTION_WRITES` | No | `1` lets record-creating tests run when the `SF_*` org is production |
 
 `SF_USERNAME` and `SF_PRIVATE_KEY_PATH` are not used by the current login
@@ -406,9 +406,19 @@ removing people happens in Clerk, never in Vercel.
    in Clerk, or set `{"role": "none"}`.
 5. **Add people:** Clerk dashboard → **Users → Invitations**. They get an
    email and choose their own password.
-6. Once Clerk sign-in works, remove `PORTAL_PASSWORD` and `ADMIN_PASSWORD`
-   from Vercel and redeploy: the password form disappears and old password
-   sessions stop working.
+6. While Clerk is set up it is the only way in: `PORTAL_PASSWORD` and
+   `ADMIN_PASSWORD` are ignored (the password sign-in returns 403 and old
+   password sessions stop working), so they can be deleted from Vercel.
+
+**Who is admin:** a Clerk user whose public metadata is `{"role": "admin"}`
+(Clerk → Users → the person → Metadata → Public), or whose verified email is
+in `CLERK_ADMIN_EMAILS`. Everyone else who can sign in is a member: they view
+results and start runs, but cannot change orgs, schedules, alerts, tokens,
+known issues or browser-written tests. `{"role": "none"}` (or banning or
+deleting the user) takes their access away. Changes in Clerk apply within
+about 30 seconds; the page re-checks the role every minute and when the tab
+is reopened. Public metadata can only be set from Clerk's dashboard or
+Backend API, never by the user.
 
 A *development* Clerk instance (keys `pk_test_` / `sk_test_`) works on the
 `vercel.app` address but shows a "development mode" badge and has user
@@ -426,10 +436,10 @@ alerts, tokens, known issues) is locked; without Clerk or
 The live site signs in with Clerk: the "SF TestHub" Clerk application
 (development instance, invite-only; email, Google and Microsoft sign-in),
 with `CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` and `CLERK_ADMIN_EMAILS` set
-in Vercel. `ADMIN_PASSWORD`, `PORTAL_PASSWORD` and `CRON_SECRET` are also set
-(Production, Sensitive); the passwords stay as a fallback until Clerk
-sign-in is confirmed, then they are removed. Values are kept outside the
-repository. Invite people in the Clerk dashboard (Users → Invitations).
+in Vercel, plus `CRON_SECRET` (Production, Sensitive). Clerk is the only
+sign-in; any leftover `PORTAL_PASSWORD` / `ADMIN_PASSWORD` is ignored. Values
+are kept outside the repository. Add people in the Clerk dashboard (Users →
+Invitations, or Create user for test accounts).
 
 **Also set:** `CRON_SECRET` (any long random value; Vercel sends it with
 its cron calls, so nobody else can trigger the background tick), and
@@ -454,10 +464,15 @@ following one after two hours). One run at a time.
 
 - Never commit `.env`, `.env.local`, Salesforce credentials, access tokens
   or private keys (all are in `.gitignore` and `.vercelignore`).
-- Clerk sessions are checked on every request: the token's signature
-  (Clerk's public keys), issuer, expiry and site; the role is read from
-  Clerk (cached for a minute), so removing someone takes effect within a
-  minute. Clerk keys are never given to test processes.
+- Clerk sessions are checked on every request: the token comes only in the
+  `X-Clerk-Token` header (never a cookie, so other sites cannot act with
+  someone's session); its signature (Clerk's public keys, RS256), issuer,
+  expiry, site (`azp`) and session (`sid`) are verified. The role is read
+  from Clerk (cached 30 s). If Clerk is unreachable, a profile seen in the
+  last 10 minutes is used; otherwise nobody gets in (fails closed). Admin
+  emails and allowed domains count only when the email is verified. Each
+  Clerk sign-in is recorded in the activity log. Clerk keys are never given
+  to test processes. Password sign-in is off while Clerk is set up.
 - Without Clerk or `ADMIN_PASSWORD`, setup changes are locked for everyone;
   without Clerk or `PORTAL_PASSWORD`, anyone with the URL can view results
   and run tests. Prefer a sandbox org.

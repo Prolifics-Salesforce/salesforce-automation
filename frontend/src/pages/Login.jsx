@@ -20,12 +20,12 @@ export default function Login() {
   if (!session?.clerk_publishable_key) return <PasswordLogin />
   return (
     <Suspense fallback={<div className="login-page" aria-busy="true"><Loader size={20} className="spin" aria-label="Loading" /></div>}>
-      <ClerkLogin PasswordLogin={PasswordLogin} />
+      <ClerkLogin />
     </Suspense>
   )
 }
 
-export function PasswordLogin({ onBack, notice, passwordAllowed = true }) {
+function PasswordLogin() {
   const { refreshSession, refreshHealth, bumpData } = usePortal()
   const [password, setPassword] = useState('')
   const [name, setName] = useState(() => localStorage.getItem('testhub-name') || '')
@@ -55,9 +55,8 @@ export function PasswordLogin({ onBack, notice, passwordAllowed = true }) {
         <Brand />
         <h1>Sign in</h1>
         <p>Enter the portal password to continue. Your name is shown on the runs you start and the changes you make.</p>
-        {notice && <Alert tone="warning">{notice}</Alert>}
         {error && <Alert tone="danger">{error}</Alert>}
-        {passwordAllowed && <form onSubmit={submit}>
+        <form onSubmit={submit}>
           <label className="field">
             Your name
             <input
@@ -84,12 +83,7 @@ export function PasswordLogin({ onBack, notice, passwordAllowed = true }) {
           <button className="btn primary" type="submit" disabled={busy || !password}>
             {busy ? <Loader size={15} className="spin" /> : <LogIn size={14} />} Sign in
           </button>
-        </form>}
-        {onBack && (
-          <button className="btn ghost sm" style={{ marginTop: 14 }} onClick={onBack}>
-            Back to sign-in with your account
-          </button>
-        )}
+        </form>
       </div>
     </div>
   )

@@ -63,7 +63,8 @@ def clerk_env(monkeypatch):
     USERS.clear()
     USERS[USER] = {"id": USER, "first_name": "Priya", "last_name": "Rao",
                    "primary_email_address_id": "e1",
-                   "email_addresses": [{"id": "e1", "email_address": "Priya@Prolifics.com"}],
+                   "email_addresses": [{"id": "e1", "email_address": "Priya@Prolifics.com",
+                                        "verification": {"status": "verified"}}],
                    "public_metadata": {}}
     yield
 
@@ -95,8 +96,10 @@ def test_admin_emails_bootstrap(monkeypatch):
     assert auth.request_role(_request(_token())) == "admin"
 
 
-def test_clerk_session_cookie_also_works():
-    assert auth.request_role(_request(cookie=f"__session={_token()}")) == "member"
+def test_clerk_cookie_alone_is_not_accepted():
+    # Only the X-Clerk-Token header counts, so other sites can't act with a
+    # signed-in person's cookie.
+    assert auth.request_role(_request(cookie=f"__session={_token()}")) is None
 
 
 @pytest.mark.parametrize("bad", [
@@ -107,6 +110,10 @@ def test_clerk_session_cookie_also_works():
     lambda: _token(alg="HS256"),                                 # algorithm swap
     lambda: _token(sub=None),                                    # no user
     lambda: _token(sts="pending"),
+    lambda: _token(azp=None),                                    # no site
+    lambda: _token(sid=None),                                    # no session
+    lambda: _token(sid="x"),
+    lambda: _token(iat=None),
     lambda: "not-a-token",
 ])
 def test_invalid_tokens_get_nobody_in(bad):
@@ -145,15 +152,53 @@ def test_user_details_are_cached(monkeypatch):
     assert calls == [USER]
 
 
-def test_clerk_unreachable_keeps_last_known_role(monkeypatch):
-    USERS[USER]["public_metadata"] = {"role": "admin"}
-    assert auth.request_role(_request(_token())) == "admin"
-    clerk._users[USER] = (0, clerk._users[USER][1])          # cache expired
-
+def _clerk_down(monkeypatch):
     def down(uid):
         raise ConnectionError("clerk down")
     monkeypatch.setattr(clerk, "_fetch_user", down)
+
+
+def test_clerk_briefly_unreachable_uses_recent_profile(monkeypatch):
+    USERS[USER]["public_metadata"] = {"role": "admin"}
     assert auth.request_role(_request(_token())) == "admin"
+    clerk._users[USER] = (time.time() - 120, clerk._users[USER][1])   # cache expired 2 min ago
+    _clerk_down(monkeypatch)
+    assert auth.request_role(_request(_token())) == "admin"
+
+
+def test_clerk_unreachable_fails_closed(monkeypatch):
+    _clerk_down(monkeypatch)
+    assert auth.request_role(_request(_token())) is None             # nothing known
+    clerk._users[USER] = (time.time() - 3600, {"email": "a@b.c", "email_verified": True,
+                                              "name": "A", "meta_role": "admin", "blocked": False})
+    assert auth.request_role(_request(_token())) is None             # known, but an hour old
+
+
+def test_unverified_email_never_grants_admin_or_domain(monkeypatch):
+    USERS[USER]["email_addresses"][0]["verification"] = {"status": "unverified"}
+    monkeypatch.setenv("CLERK_ADMIN_EMAILS", "priya@prolifics.com")
+    assert auth.request_role(_request(_token())) == "member"
+    clerk._users.clear()
+    monkeypatch.setenv("CLERK_ALLOWED_DOMAINS", "prolifics.com")
+    assert auth.request_role(_request(_token())) is None
+
+
+@pytest.mark.parametrize("meta, expected", [
+    ({"role": "admin"}, "admin"), ({"role": " Admin "}, "admin"), ({"role": "member"}, "member"),
+    ({}, "member"), ({"role": "superuser"}, "member"), ({"role": "none"}, None),
+    ({"role": "blocked"}, None), ({"role": "disabled"}, None),
+])
+def test_roles_from_public_metadata(meta, expected):
+    USERS[USER]["public_metadata"] = meta
+    assert auth.request_role(_request(_token())) == expected
+
+
+def test_role_changes_in_clerk_apply_after_the_cache(monkeypatch):
+    USERS[USER]["public_metadata"] = {"role": "admin"}
+    assert auth.can_manage(_request(_token()))
+    USERS[USER]["public_metadata"] = {}
+    clerk._users[USER] = (time.time() - clerk.USER_CACHE_SECONDS - 1, clerk._users[USER][1])
+    assert not auth.can_manage(_request(_token()))
 
 
 def test_password_cookie_cannot_be_forged_when_passwords_are_removed():
@@ -162,12 +207,46 @@ def test_password_cookie_cannot_be_forged_when_passwords_are_removed():
     assert auth.request_role(req) is None and not auth.can_manage(req)
 
 
-def test_passwords_keep_working_alongside_clerk(monkeypatch):
+def test_passwords_are_ignored_while_clerk_is_on(monkeypatch):
     monkeypatch.setenv("ADMIN_PASSWORD", "unit-admin")
-    assert auth.role_for_password("unit-admin") == "admin" and auth.password_login_enabled()
-    cookie = auth.create_token("admin", "Sam")
+    monkeypatch.setenv("PORTAL_PASSWORD", "unit-member")
+    assert not auth.password_login_enabled()
+    assert auth.role_for_password("unit-admin") is None and auth.role_for_password("unit-member") is None
+    cookie = auth.create_token("admin", "Sam")      # a valid password session from before
     req = _request(cookie=f"{auth.COOKIE_NAME}={cookie}")
+    assert auth.request_role(req) is None and not auth.can_manage(req)
+
+
+def test_password_sign_in_route_refuses_while_clerk_is_on(monkeypatch):
+    from fastapi import HTTPException, Response
+    from backend import main
+    monkeypatch.setenv("ADMIN_PASSWORD", "unit-admin")
+    with pytest.raises(HTTPException) as err:
+        main.login(main.LoginRequest(password="unit-admin"), _request(), Response())
+    assert err.value.status_code == 403
+
+
+def test_passwords_still_work_without_clerk(monkeypatch):
+    monkeypatch.delenv("CLERK_PUBLISHABLE_KEY")
+    monkeypatch.setenv("ADMIN_PASSWORD", "unit-admin")
+    assert auth.role_for_password("unit-admin") == "admin"
+    req = _request(cookie=f"{auth.COOKIE_NAME}={auth.create_token('admin', 'Sam')}")
     assert auth.request_role(req) == "admin" and auth.request_name(req) == "Sam"
+
+
+def test_clerk_sign_in_is_logged_once_per_session(monkeypatch):
+    from backend import activity, main
+    logged = []
+    monkeypatch.setattr(activity, "record", lambda req, action, **kw: logged.append((action, kw)))
+    main._seen_sessions.clear()
+    for _ in range(3):
+        data = main.clerk_signed_in(_request(_token()))
+    assert data["authenticated"] and data["role"] == "member"
+    assert logged == [("auth.login", {"detail": {"role": "member", "method": "clerk"}})]
+    main.clerk_signed_in(_request(_token(sid="sess_other")))
+    assert len(logged) == 2
+    main.clerk_signed_in(_request())                     # not signed in: nothing logged
+    assert len(logged) == 2
 
 
 def test_api_tokens_still_never_manage(monkeypatch):

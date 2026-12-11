@@ -141,6 +141,8 @@ def login(body: LoginRequest, request: Request, response: Response):
     ip = activity.client_ip(request)
     if activity.too_many_failed_logins(ip):
         raise HTTPException(status_code=429, detail="Too many failed sign-ins. Try again in 15 minutes.")
+    if clerk.enabled():
+        raise HTTPException(status_code=403, detail="Password sign-in is turned off. Sign in with your account.")
     role = auth.role_for_password(body.password)
     name = (body.name or "").strip() or None
     if not role:
@@ -160,6 +162,23 @@ def login(body: LoginRequest, request: Request, response: Response):
         samesite="lax",
         path="/",
     )
+    return _session(request, role)
+
+
+_seen_sessions = {}
+
+
+@public.post("/auth/signed-in")
+def clerk_signed_in(request: Request):
+    """Called by the browser after a Clerk sign-in: records it in the
+    activity log (once per Clerk session) and returns the portal session."""
+    role = auth.request_role(request)
+    sid = auth.request_session_id(request)
+    if role and sid and sid not in _seen_sessions:
+        if len(_seen_sessions) > 5000:
+            _seen_sessions.clear()
+        _seen_sessions[sid] = time.time()
+        activity.record(request, "auth.login", detail={"role": role, "method": "clerk"})
     return _session(request, role)
 
 

@@ -8,8 +8,9 @@
   portal never lets anonymous visitors change its setup.
 - Clerk (backend/clerk.py), when CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY
   are set: each person signs in with their own account; admins are the
-  Clerk users marked {"role": "admin"} in public metadata. The passwords
-  above keep working alongside until they are removed from Vercel.
+  Clerk users marked {"role": "admin"} in public metadata. While Clerk is
+  on it is the ONLY way in: the passwords above are ignored and password
+  sessions are not accepted.
 - API tokens (backend/tokens.py), sent as "Authorization: Bearer ...",
   act like a signed-in member: start and read runs, never manage.
 
@@ -43,6 +44,9 @@ def admin_enabled():
 
 
 def password_login_enabled():
+    """Shared-password sign-in: only when Clerk is not configured."""
+    if clerk.enabled():
+        return False
     return bool(os.getenv("PORTAL_PASSWORD") or os.getenv("ADMIN_PASSWORD"))
 
 
@@ -79,9 +83,11 @@ def _token_claims(token):
         return None, None
     if expires <= time.time() or role not in ROLES:
         return None, None
-    # A password session only counts while that password is set (once the
-    # passwords are removed in favour of Clerk, old sessions stop working,
-    # and the signing key is never a guessable default).
+    # A password session only counts while password sign-in is in use and
+    # that password is set: never alongside Clerk, and the signing key is
+    # never a guessable default.
+    if not password_login_enabled():
+        return None, None
     if not os.getenv("ADMIN_PASSWORD" if role == "admin" else "PORTAL_PASSWORD"):
         return None, None
     return role, name or None
@@ -100,6 +106,8 @@ def _matches(password, env_name):
 
 
 def role_for_password(password):
+    if not password_login_enabled():
+        return None
     if _matches(password, "ADMIN_PASSWORD"):
         return "admin"
     if _matches(password, "PORTAL_PASSWORD"):
@@ -132,6 +140,11 @@ def request_name(request: Request):
         return name
     person = clerk_identity(request)
     return person["name"] if person else None
+
+
+def request_session_id(request: Request):
+    person = clerk_identity(request)
+    return person.get("session_id") if person else None
 
 
 def request_email(request: Request):

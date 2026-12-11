@@ -70,6 +70,7 @@ export const api = {
   session: () => request('/auth/session'),
   login: (password, name) => request('/auth/login', { method: 'POST', body: { password, name: name || undefined } }),
   logout: () => request('/auth/logout', { method: 'POST' }),
+  clerkSignedIn: () => request('/auth/signed-in', { method: 'POST' }),
   config: () => request('/config'),
   stats: (window = 30, kind = 'pytest') => request(`/stats?window=${window}&kind=${kind}`),
   tests: ({ refresh = false } = {}) => request(`/tests${refresh ? '?refresh=true' : ''}`).then(cleanCatalog),
