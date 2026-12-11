@@ -210,11 +210,12 @@ def message(run, kind, unknown, known_count):
     word = _TITLES[kind] if kind != "failure" else {
         "failed": "failed", "error": "could not run", "timeout": "timed out", "aborted": "was stopped",
     }.get(status, status)
-    kind_label = {"apex": "Apex tests", "deploy": "Deploy check", "ui": "Screen tests"}.get(run["kind"], "API tests")
+    kind_label = {"apex": "Apex tests", "deploy": "Deploy check", "ui": "Screen tests",
+                  "sn": "ServiceNow tests", "sn_ui": "ServiceNow screen tests"}.get(run["kind"], "API tests")
     title = f"Run #{run['id']} {word}: {run['scope_label']}"
     facts = [
         ("Type", kind_label),
-        ("Org", run.get("connection_name") or "default"),
+        ("Instance" if run["kind"] in ("sn", "sn_ui") else "Org", run.get("connection_name") or "default"),
         ("Started by", run.get("trigger") or "-"),
         ("Results", f"{run['passed']} passed, {run['failed'] + run['errors_count']} failed, {run['skipped']} skipped"),
     ]

@@ -18,7 +18,7 @@ from framework.utilities.logger import get_logger
 
 logger = get_logger(__name__)
 
-KINDS = ("pytest", "apex", "deploy")
+KINDS = ("pytest", "apex", "deploy", "sn")
 CLAIM_S = 120
 
 
@@ -106,8 +106,13 @@ def _clean(body):
 
 def _check_selection(kind, selection, connection_id):
     """Reject a selection that could never start (unknown tests or org)."""
-    from backend import catalog, connections
+    from backend import catalog, connections, sn_instances
 
+    if kind == "sn":
+        sn_instances.resolve(connection_id)  # raises for an unknown instance
+        catalog.build_selection(modules=selection.get("modules"), marker=selection.get("marker"),
+                                nodeids=selection.get("nodeids"), platform="servicenow")
+        return
     connections.resolve(connection_id)  # raises for an unknown org
     if kind == "pytest":
         catalog.build_selection(modules=selection.get("modules"), marker=selection.get("marker"),
@@ -261,7 +266,7 @@ def start_due(base_url=None):
         activity.record_system("run.started", f"run #{run_id}", {"schedule": s["name"], "kind": s["kind"]},
                                actor=trigger)
         started.append(run_id)
-        if s["kind"] == "pytest" and base_url:
+        if s["kind"] in ("pytest", "sn") and base_url:
             worker.kick(run_id, base_url)
 
 

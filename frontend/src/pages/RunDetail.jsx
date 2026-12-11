@@ -4,7 +4,7 @@ import {
   Braces, ChevronLeft, ChevronRight, Copy, Download, FileCode, ListChecks, RotateCcw,
   Search, SearchX, ShieldAlert, Square, Terminal,
 } from 'lucide-react'
-import { useData, usePortal } from '../context/PortalContext'
+import { platformOfKind, useData, usePortal } from '../context/PortalContext'
 import { api } from '../lib/api'
 import { Q } from '../lib/query'
 import { isTyping } from '../lib/hooks'
@@ -46,7 +46,9 @@ export default function RunDetail() {
   const canManage = !!session?.can_manage
   const [stopping, setStopping] = useState(false)
   const run = useData(Q.run(id))
-  const catalog = useData(Q.tests())
+  const runPlatform = platformOfKind(run.data?.kind)
+  const sn = runPlatform === 'servicenow'
+  const catalog = useData(Q.tests(runPlatform))
   const moduleName = key => catalog.data?.modules?.find(m => m.key === key)?.label || key
   const [tab, setTab] = useState('tests')
   const [filter, setFilter] = useState('all')
@@ -178,12 +180,13 @@ export default function RunDetail() {
   function rerun() {
     if (isApex) return apexRerun(false)
     const sel = r.selection || {}
+    const base = { marker: sel.marker || '', connectionId: sel.connection_id, platform: runPlatform }
     if (sel.nodeids?.length) {
-      openRunDialog({ mode: 'tests', nodeids: sel.nodeids, marker: sel.marker || '', label: r.scope_label, connectionId: sel.connection_id })
+      openRunDialog({ ...base, mode: 'tests', nodeids: sel.nodeids, label: r.scope_label })
     } else if (sel.modules?.length) {
-      openRunDialog({ mode: 'modules', modules: sel.modules, marker: sel.marker || '', connectionId: sel.connection_id })
+      openRunDialog({ ...base, mode: 'modules', modules: sel.modules })
     } else {
-      openRunDialog({ mode: 'all', marker: sel.marker || '', connectionId: sel.connection_id })
+      openRunDialog({ ...base, mode: 'all' })
     }
   }
 
@@ -230,7 +233,11 @@ export default function RunDetail() {
   const isRunning = r.status === 'running'
   const failures = r.failed + r.errors_count
   const busy = !!(activeRun || live)
-  const productionSkips = tests.filter(t => t.outcome === 'skipped' && (t.message || '').includes('Production org')).length
+  const productionSkips = tests.filter(t => t.outcome === 'skipped'
+    && /Production (org|instance)/.test(t.message || '')).length
+  const asleep = sn && tests.some(t => (t.message || '').includes('instance is asleep'))
+  const noBrowser = sn && tests.filter(t => t.outcome === 'skipped' && (t.message || '').includes('Browser tests cannot run on this server')).length
+  const target = sn ? 'instance' : 'org'
   const cov = r.coverage
 
   return (
@@ -245,7 +252,10 @@ export default function RunDetail() {
             <h1>Run #{r.id}</h1>
             <StatusBadge status={r.status} size="lg" />
           </div>
-          <p>{r.scope_label || 'Full suite'}{r.connection_name ? ` · org: ${r.connection_name}` : ''} · started {formatDateTime(r.started_at)}</p>
+          <p>
+            {sn && <span className="tag kind-tag" style={{ marginRight: 8 }}>ServiceNow</span>}
+            {r.scope_label || 'Full suite'}{r.connection_name ? ` · ${target}: ${r.connection_name}` : ''} · started {formatDateTime(r.started_at)}
+          </p>
         </div>
         <div className="actions">
           <button className="btn icon" disabled={!prevId} onClick={() => navigate(`/runs/${prevId}`)} aria-label="Previous run" title="Previous run (←)">
@@ -275,7 +285,7 @@ export default function RunDetail() {
               disabled={busy}
               onClick={() => (isApex
                 ? apexRerun(true)
-                : openRunDialog({ mode: 'tests', nodeids: failedIds, label: `Re-run ${plural(failedIds.length, 'failed test')} of #${r.id}`, connectionId: r.selection?.connection_id }))}
+                : openRunDialog({ mode: 'tests', nodeids: failedIds, label: `Re-run ${plural(failedIds.length, 'failed test')} of #${r.id}`, connectionId: r.selection?.connection_id, platform: runPlatform }))}
             >
               <RotateCcw size={14} /> Re-run failed
             </button>
@@ -300,11 +310,23 @@ export default function RunDetail() {
         </div>
       )}
       {r.status === 'error' && r.errors && <Alert tone="danger">{r.errors}</Alert>}
+      {asleep && (
+        <Alert tone="danger" icon={ShieldAlert}>
+          <strong>The ServiceNow instance is asleep.</strong> Developer instances hibernate when nobody uses them.
+          Sign in at developer.servicenow.com, choose “Wake up instance”, wait until it opens in a browser, then run again.
+        </Alert>
+      )}
       {productionSkips > 0 && (
         <Alert tone="warning" icon={ShieldAlert}>
-          <strong>{plural(productionSkips, 'test')} skipped because {r.connection_name || 'the org'} is a production org.</strong>{' '}
-          Tests that create or change records only run there when “Allow tests that create records” is on for the org
+          <strong>{plural(productionSkips, 'test')} skipped because {r.connection_name || `the ${target}`} is a production {target}.</strong>{' '}
+          Tests that create or change records only run there when “Allow tests that create records” is on for the {target}
           in <Link className="link" to="/settings">Settings</Link>.
+        </Alert>
+      )}
+      {noBrowser > 0 && (
+        <Alert tone="info">
+          {plural(noBrowser, 'screen test')} skipped: the website has no browser. GitHub Actions runs the ServiceNow
+          screen tests and sends their results here as separate runs (“Screen tests (CI)” on the Runs page).
         </Alert>
       )}
 
@@ -321,7 +343,7 @@ export default function RunDetail() {
         <dl className="meta-list" style={{ borderTop: '1px solid var(--line)' }}>
           <div><dt>Duration</dt><dd>{isRunning ? '…' : formatDuration(r.duration_ms)}</dd></div>
           <div><dt>Finished</dt><dd>{formatDateTime(r.finished_at)}</dd></div>
-          <div><dt>Org · environment</dt><dd>{r.connection_name || 'Default'} · <span style={{ textTransform: 'uppercase' }}>{r.environment || '—'}</span></dd></div>
+          <div><dt>{sn ? 'Instance' : 'Org'} · environment</dt><dd>{r.connection_name || 'Default'} · <span style={{ textTransform: 'uppercase' }}>{r.environment || '—'}</span></dd></div>
           <div>
             <dt>{isDeploy ? 'Started by · deployment' : isApex ? 'Started by · Salesforce job' : 'Started by · exit code'}</dt>
             <dd>

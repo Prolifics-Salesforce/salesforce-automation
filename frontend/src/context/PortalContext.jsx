@@ -9,6 +9,19 @@ const PortalContext = createContext(null)
 
 let toastSeq = 0
 
+export const PLATFORMS = {
+  salesforce: { key: 'salesforce', label: 'Salesforce', short: 'SF', runKinds: ['pytest', 'apex', 'deploy', 'ui'] },
+  servicenow: { key: 'servicenow', label: 'ServiceNow', short: 'SN', runKinds: ['sn', 'sn_ui'] },
+}
+
+/** Which platform a run belongs to, from its kind. */
+export const platformOfKind = kind => (kind === 'sn' || kind === 'sn_ui' ? 'servicenow' : 'salesforce')
+
+function initialPlatform() {
+  const saved = localStorage.getItem('testhub-platform')
+  return PLATFORMS[saved] ? saved : 'salesforce'
+}
+
 function initialTheme() {
   const saved = localStorage.getItem('testhub-theme')
   if (saved === 'light' || saved === 'dark') return saved
@@ -29,7 +42,14 @@ export function PortalProvider({ children }) {
   const [toasts, setToasts] = useState([])
   const [runDialog, setRunDialog] = useState({ open: false, preset: null })
   const [theme, setTheme] = useState(initialTheme)
+  const [platform, setPlatformState] = useState(initialPlatform)
   const activeRunRef = useRef(null)
+
+  const setPlatform = useCallback(next => {
+    if (!PLATFORMS[next]) return
+    localStorage.setItem('testhub-platform', next)
+    setPlatformState(next)
+  }, [])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -193,9 +213,15 @@ export function PortalProvider({ children }) {
 
   const startRun = useCallback((selection, label) => {
     setRunDialog({ open: false, preset: null })
+    const sn = selection.platform === 'servicenow'
     return follow(() => api.createRun(selection), {
-      label: label || 'Starting tests',
-      queued: { title: 'started', text: 'The tests run on the server in batches; the run keeps going if you leave.' },
+      label: label || (sn ? 'Starting ServiceNow tests' : 'Starting tests'),
+      queued: {
+        title: 'started',
+        text: sn
+          ? 'The ServiceNow tests run on the server in batches; the run keeps going if you leave.'
+          : 'The tests run on the server in batches; the run keeps going if you leave.',
+      },
       failed: 'Could not run tests',
     })
   }, [follow])
@@ -210,9 +236,11 @@ export function PortalProvider({ children }) {
     openRunDialog: (preset = null) => setRunDialog({ open: true, preset }),
     closeRunDialog: () => setRunDialog({ open: false, preset: null }),
     theme, toggleTheme: () => setTheme(t => (t === 'dark' ? 'light' : 'dark')),
+    platform, setPlatform, platformInfo: PLATFORMS[platform],
   }), [
     health, healthLoaded, refreshHealth, session, refreshSession, activeRun, live,
     startRun, startApexRun, startDeployCheck, startScheduleNow, abortRun, dataVersion, bumpData, toasts, notify, dismissToast, runDialog, theme,
+    platform, setPlatform,
   ])
 
   return <PortalContext.Provider value={value}>{children}</PortalContext.Provider>

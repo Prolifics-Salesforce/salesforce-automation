@@ -10,7 +10,7 @@ import { formatDateTime, relativeTime } from '../lib/format'
 import { Alert, Card, EmptyState, Modal, SkeletonRows, Tabs } from '../components/ui'
 import StatusBadge from '../components/StatusBadge'
 
-const KIND_LABEL = { pytest: 'API tests', apex: 'Apex tests', deploy: 'Deploy check' }
+const KIND_LABEL = { pytest: 'API tests', apex: 'Apex tests', deploy: 'Deploy check', sn: 'ServiceNow tests' }
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const LOCAL_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
@@ -27,7 +27,7 @@ function Locked({ session }) {
 
 function describeWhat(s) {
   const sel = s.selection || {}
-  if (s.kind === 'pytest') {
+  if (s.kind === 'pytest' || s.kind === 'sn') {
     if (sel.nodeids?.length) return `${sel.nodeids.length} chosen tests`
     const parts = [sel.modules?.length ? sel.modules.join(', ') : 'all modules']
     if (sel.marker) parts.push(`@${sel.marker}`)
@@ -55,8 +55,10 @@ function ScheduleForm({ initial, onClose, onSaved }) {
     : EMPTY_SCHEDULE))
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const catalog = useData(Q.tests())
+  const sn = form.kind === 'sn'
+  const catalog = useData(Q.tests(sn ? 'servicenow' : 'salesforce'))
   const conns = useData(Q.connections())
+  const instances = useData(Q.snInstances())
   const [suites, setSuites] = useState(null)
   const sel = form.selection || {}
   const freq = form.frequency
@@ -75,8 +77,10 @@ function ScheduleForm({ initial, onClose, onSaved }) {
   }, [form.kind, form.connection_id, suites])
 
   function changeKind(kind) {
+    const switchesPlatform = (kind === 'sn') !== (form.kind === 'sn')
     set({
       kind,
+      ...(switchesPlatform ? { connection_id: '' } : {}),
       selection: kind === 'apex' ? { run_local_tests: true } : kind === 'deploy' ? { test_level: 'RunLocalTests' } : {},
     })
   }
@@ -133,17 +137,28 @@ function ScheduleForm({ initial, onClose, onSaved }) {
             <option value="pytest">API tests</option>
             <option value="apex">Apex tests</option>
             <option value="deploy">Deploy check (would it deploy?)</option>
+            <option value="sn">ServiceNow tests</option>
           </select>
         </label>
-        <label className="field">
-          Salesforce org
-          <select className="select input" value={form.connection_id} onChange={e => { set({ connection_id: e.target.value }); setSuites(null) }}>
-            <option value="">The default org at run time</option>
-            {(conns.data?.connections || []).map(c => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
-          </select>
-        </label>
+        {sn ? (
+          <label className="field">
+            ServiceNow instance
+            <select className="select input" value={form.connection_id} onChange={e => set({ connection_id: e.target.value })}>
+              <option value="">The default instance at run time</option>
+              {(instances.data?.instances || []).map(c => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
+            </select>
+          </label>
+        ) : (
+          <label className="field">
+            Salesforce org
+            <select className="select input" value={form.connection_id} onChange={e => { set({ connection_id: e.target.value }); setSuites(null) }}>
+              <option value="">The default org at run time</option>
+              {(conns.data?.connections || []).map(c => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
+            </select>
+          </label>
+        )}
 
-        {form.kind === 'pytest' && (
+        {(form.kind === 'pytest' || sn) && (
           <>
             <label className="field">
               Modules <span className="hint">None chosen: all</span>
@@ -538,6 +553,7 @@ function Tokens() {
           Then poll <code>GET /api/runs/&lt;id&gt;</code> until <code>status</code> is not <code>running</code>, or use the ready-made
           script <code>scripts/ci_run.py</code> in the repository, which waits and exits non-zero when tests fail.
           Apex runs: <code>POST /api/apex/runs</code> with <code>{'{"run_local_tests": true}'}</code>; deploy check: <code>POST /api/apex/deploy-check</code>.
+          ServiceNow tests: the same <code>POST /api/runs</code> with <code>{'"platform": "servicenow"'}</code> (and an instance id as <code>connection_id</code>).
         </p>
       </details>
     </Card>
@@ -558,6 +574,11 @@ const ACTION_LABEL = {
   'org.deleted': 'deleted org',
   'org.default': 'made default',
   'org.swept': 'cleaned up test records in',
+  'instance.created': 'added ServiceNow instance',
+  'instance.updated': 'changed ServiceNow instance',
+  'instance.deleted': 'deleted ServiceNow instance',
+  'instance.default': 'made default',
+  'instance.swept': 'cleaned up test records in',
   'test.created': 'added test',
   'test.updated': 'changed test',
   'test.deleted': 'deleted test',

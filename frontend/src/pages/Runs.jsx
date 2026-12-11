@@ -15,24 +15,33 @@ const FILTERS = [
   { value: 'running', label: 'Running' },
 ]
 
-const KINDS = [
-  { value: '', label: 'All runs' },
-  { value: 'pytest', label: 'API tests' },
-  { value: 'apex', label: 'Apex tests' },
-  { value: 'deploy', label: 'Deploy checks' },
-  { value: 'ui', label: 'Screen tests' },
-]
-const KIND_TAG = { apex: 'Apex', deploy: 'Deploy check', ui: 'Screens' }
+const KINDS = {
+  salesforce: [
+    { value: '', label: 'All runs' },
+    { value: 'pytest', label: 'API tests' },
+    { value: 'apex', label: 'Apex tests' },
+    { value: 'deploy', label: 'Deploy checks' },
+    { value: 'ui', label: 'Screen tests' },
+  ],
+  servicenow: [
+    { value: '', label: 'All runs' },
+    { value: 'sn', label: 'Run on the website' },
+    { value: 'sn_ui', label: 'Screen tests (CI)' },
+  ],
+}
+const KIND_TAG = { apex: 'Apex', deploy: 'Deploy check', ui: 'Screens', sn_ui: 'Screens' }
 
 export default function Runs() {
-  const { openRunDialog, activeRun, live, health } = usePortal()
+  const { openRunDialog, activeRun, live, health, platform, platformInfo } = usePortal()
+  const kinds = KINDS[platform]
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const status = params.get('status') || ''
-  const kind = params.get('kind') || ''
+  const kindParam = params.get('kind') || ''
+  const kind = kinds.some(k => k.value === kindParam) ? kindParam : ''
   const page = Math.max(1, Number(params.get('page')) || 1)
 
-  const runs = useData(runsQuery(status, page, kind))
+  const runs = useData(runsQuery(status, page, kind, platform))
   const { reload } = runs
 
   // Keep the list fresh while any run is in progress (here or elsewhere).
@@ -57,7 +66,7 @@ export default function Runs() {
     <>
       <div className="page-head">
         <div>
-          <div className="eyebrow">HISTORY</div>
+          <div className="eyebrow">HISTORY · {platformInfo.label.toUpperCase()}</div>
           <h1>Test runs</h1>
           <p>Every execution of the suite, newest first. Select a run to see each test’s outcome and output.</p>
         </div>
@@ -65,7 +74,7 @@ export default function Runs() {
           <button className="btn" onClick={() => reload()} disabled={runs.fetching}>
             <RefreshCw size={14} className={runs.fetching ? 'spin' : undefined} /> Refresh
           </button>
-          <button className="btn primary" onClick={() => openRunDialog()} disabled={!!(activeRun || live) || !health}>
+          <button className="btn primary" onClick={() => openRunDialog({ platform })} disabled={!!(activeRun || live) || !health}>
             <Play size={14} /> Run tests
           </button>
         </div>
@@ -80,7 +89,7 @@ export default function Runs() {
         <div className="toolbar">
           <Segmented label="Filter by status" options={FILTERS} value={status} onChange={v => update({ status: v, page: null })} />
           <select className="select" value={kind} onChange={e => update({ kind: e.target.value, page: null })} aria-label="Filter by kind of run">
-            {KINDS.map(k => <option key={k.value} value={k.value}>{k.label}</option>)}
+            {kinds.map(k => <option key={k.value} value={k.value}>{k.label}</option>)}
           </select>
           <div className="grow" />
           <span className="muted" style={{ fontSize: 13 }}>{data ? `${total} run${total === 1 ? '' : 's'}` : ''}</span>

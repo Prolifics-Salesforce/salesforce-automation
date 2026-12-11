@@ -54,11 +54,12 @@ export function peekQuery(key) {
 export const Q = {
   stats: (window = 30, kind = 'pytest') => [`stats:${kind}:${window}`, () => api.stats(window, kind)],
   apex: connectionId => [`apex:${connectionId || ''}`, () => api.apex({ connectionId })],
-  tests: () => ['tests', () => api.tests()],
+  tests: (platform = 'salesforce') => [`tests:${platform}`, () => api.tests({ platform })],
   runs: params => [`runs:${JSON.stringify(params)}`, () => api.runs(params)],
   run: id => [`run:${id}`, () => api.run(id)],
   config: () => ['config', () => api.config()],
   connections: () => ['connections', () => api.connections()],
+  snInstances: () => ['sn-instances', () => api.snInstances()],
   schedules: () => ['schedules', () => api.schedules()],
   tokens: () => ['tokens', () => api.tokens()],
   alerts: () => ['alerts', () => api.alerts()],

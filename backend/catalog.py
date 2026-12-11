@@ -17,14 +17,19 @@ logger = get_logger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TESTS_DIR = PROJECT_ROOT / "tests"
+# The ServiceNow tests are a project of their own (pytest.ini, conftest.py).
+SERVICENOW_ROOT = PROJECT_ROOT / "servicenow"
+
+SALESFORCE, SERVICENOW = "salesforce", "servicenow"
+PLATFORMS = (SALESFORCE, SERVICENOW)
 
 CACHE_TTL_SECONDS = 300
-_cache = {"at": 0.0, "data": None, "key": None}
+_caches = {p: {"at": 0.0, "data": None, "key": None} for p in PLATFORMS}
 
 # Never hand server secrets to test code (browser-written tests run here).
 _SECRET_ENV = re.compile(
     r"^(DATABASE_URL.*|POSTGRES_.*|PG[A-Z]*|NEON_.*|PORTAL_.*|ADMIN_PASSWORD|"
-    r"SETTINGS_KEY|VERCEL_.*|AWS_.*|SF_.*|CLERK_.*|"
+    r"SETTINGS_KEY|VERCEL_.*|AWS_.*|SF_.*|SN_.*|CLERK_.*|"
     r".*(SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|API_KEY|ACCESS_KEY).*)$",
     re.IGNORECASE,
 )
@@ -47,6 +52,22 @@ MODULE_LABELS = {
     "org": "Org Health & Limits",
 }
 
+SERVICENOW_LABELS = {
+    "incident": "Incident Management",
+    "change_problem": "Change & Problem",
+    "navigation": "Sign-in & Navigation",
+    "service_portal": "Service Portal & Catalog",
+    "atf": "Native ATF Suites",
+}
+
+
+def platform_of(value):
+    """'servicenow' or 'salesforce' (the default); anything else is refused."""
+    value = (value or SALESFORCE).strip().lower()
+    if value not in PLATFORMS:
+        raise ValueError(f"Unknown platform: {value}")
+    return value
+
 
 def child_env(extra=None):
     """Environment for pytest subprocesses (server secrets removed; the
@@ -65,8 +86,9 @@ def child_env(extra=None):
     return env
 
 
-def module_label(key):
-    return MODULE_LABELS.get(key, key.replace("_", " ").title())
+def module_label(key, platform=SALESFORCE):
+    labels = SERVICENOW_LABELS if platform == SERVICENOW else MODULE_LABELS
+    return labels.get(key, key.replace("_", " ").title())
 
 
 def _module_folders(tests_dir=TESTS_DIR):
@@ -87,9 +109,9 @@ def _module_folders(tests_dir=TESTS_DIR):
     return names
 
 
-def available_markers():
+def available_markers(platform=SALESFORCE):
     """Markers declared in pytest.ini -> [{name, description}]."""
-    ini = PROJECT_ROOT / "pytest.ini"
+    ini = (SERVICENOW_ROOT if platform == SERVICENOW else PROJECT_ROOT) / "pytest.ini"
     parser = configparser.ConfigParser()
     try:
         parser.read(ini, encoding="utf-8")
@@ -134,10 +156,15 @@ def collection_problem(stdout, stderr, limit=4000):
     return text[:limit] + ("\n…" if len(text) > limit else "")
 
 
-def collect(force=False):
+def collect(force=False, platform=SALESFORCE):
     from backend import custom_tests
 
-    root, custom_files = custom_tests.workspace()
+    platform = platform_of(platform)
+    if platform == SERVICENOW:
+        root, custom_files = SERVICENOW_ROOT, {}
+    else:
+        root, custom_files = custom_tests.workspace()
+    _cache = _caches[platform]
     now = time.monotonic()
     if (
         not force
@@ -166,6 +193,7 @@ def collect(force=False):
 
     for t in tests:
         t["custom_id"] = custom_files.get(t["file"])
+        t["platform"] = platform
 
     collection_error = None
     if proc.returncode not in (0, 5):
@@ -182,7 +210,7 @@ def collect(force=False):
             module_keys.append(key)
 
     modules = [
-        {"key": k, "label": module_label(k), "test_count": counts.get(k, 0)}
+        {"key": k, "label": module_label(k, platform), "test_count": counts.get(k, 0)}
         for k in module_keys
     ]
     # Modules with tests first, then empty folders (coverage gaps).
@@ -191,7 +219,8 @@ def collect(force=False):
     data = {
         "tests": tests,
         "modules": modules,
-        "markers": available_markers(),
+        "markers": available_markers(platform),
+        "platform": platform,
         "collection_error": collection_error,
     }
 
@@ -199,7 +228,7 @@ def collect(force=False):
     return data
 
 
-def build_selection(modules=None, marker=None, nodeids=None):
+def build_selection(modules=None, marker=None, nodeids=None, platform=SALESFORCE):
     """Validate a run request against the catalog.
 
     Returns (pytest_args, label, selection_dict). Raises ValueError with a
@@ -211,7 +240,7 @@ def build_selection(modules=None, marker=None, nodeids=None):
     nodeids = [n for n in (nodeids or []) if n]
     marker = (marker or "").strip() or None
 
-    catalog = collect()
+    catalog = collect(platform=platform)
     tests = catalog["tests"]
 
     if marker and marker not in {m["name"] for m in catalog["markers"]}:
@@ -233,16 +262,16 @@ def build_selection(modules=None, marker=None, nodeids=None):
         for m in modules:
             module_files = sorted({t["file"] for t in tests if t["module"] == m})
             if not module_files:
-                raise ValueError(f"Module '{module_label(m)}' has no tests yet")
+                raise ValueError(f"Module '{module_label(m, platform)}' has no tests yet")
             files.extend(module_files)
         args = list(dict.fromkeys(files))
-        label = ", ".join(module_label(m) for m in modules)
+        label = ", ".join(module_label(m, platform) for m in modules)
 
     else:
         if not tests:
             raise ValueError("No tests found in the suite")
         args = ["tests/"]
-        label = "Full suite"
+        label = "Full suite" if platform == SALESFORCE else "ServiceNow full suite"
 
     if marker:
         args += ["-m", marker]

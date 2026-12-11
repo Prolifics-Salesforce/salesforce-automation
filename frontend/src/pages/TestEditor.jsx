@@ -220,7 +220,7 @@ export default function TestEditor() {
       const saved = editing ? await api.updateTest(id, body) : await api.createTest(body)
       notify({ tone: 'success', title: editing ? 'Test saved' : 'Test created', text: saved.path, duration: 3500 })
       setQueryData(`custom-test:${saved.id}`, saved)
-      await fetchQuery('tests', () => api.tests())
+      await fetchQuery('tests:salesforce', () => api.tests())
       if (andRun) {
         const names = analysis?.tests || []
         openRunDialog({
@@ -241,7 +241,7 @@ export default function TestEditor() {
     if (!window.confirm(`Delete ${existing.data.path}? Its run history is kept.`)) return
     try {
       await api.deleteTest(id)
-      await fetchQuery('tests', () => api.tests())
+      await fetchQuery('tests:salesforce', () => api.tests())
       notify({ tone: 'success', title: 'Test deleted', duration: 3000 })
       navigate('/tests')
     } catch (e) {

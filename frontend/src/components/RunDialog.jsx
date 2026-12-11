@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Play, TriangleAlert } from 'lucide-react'
+import { Info, Play, TriangleAlert } from 'lucide-react'
 import { Link } from 'react-router'
 import { usePortal } from '../context/PortalContext'
 import { api } from '../lib/api'
@@ -7,10 +7,20 @@ import { plural } from '../lib/format'
 import { Alert, Modal, SkeletonRows } from './ui'
 
 /**
- * preset: { mode: 'all' | 'modules' | 'tests', modules?: [], nodeids?: [], marker?, label? }
+ * preset: { mode: 'all' | 'modules' | 'tests', modules?: [], nodeids?: [], marker?, label?, platform? }
  */
+function instanceHint(inst) {
+  if (!inst) return ''
+  const guard = inst.treated_as_production && !inst.allow_writes
+    ? ' · production: tests that create records are skipped'
+    : ''
+  return `${inst.host || ''}${guard}`
+}
+
 export default function RunDialog({ preset }) {
-  const { closeRunDialog, startRun } = usePortal()
+  const { closeRunDialog, startRun, platform: currentPlatform } = usePortal()
+  const platform = preset?.platform || currentPlatform
+  const sn = platform === 'servicenow'
   const [catalog, setCatalog] = useState(null)
   const [error, setError] = useState(null)
   const [mode, setMode] = useState(preset?.mode || 'all')
@@ -21,14 +31,14 @@ export default function RunDialog({ preset }) {
   const nodeids = useMemo(() => preset?.nodeids || [], [preset])
 
   useEffect(() => {
-    api.tests().then(setCatalog).catch(setError)
-    api.connections().then(d => {
-      const list = d.connections || []
+    api.tests({ platform }).then(setCatalog).catch(setError)
+    const targets = sn ? api.snInstances().then(d => d.instances || []) : api.connections().then(d => d.connections || [])
+    targets.then(list => {
       setConnections(list)
       const preferred = list.find(c => String(c.id) === String(preset?.connectionId)) || list.find(c => c.is_default) || list[0]
       if (preferred) setConnectionId(String(preferred.id))
     }).catch(() => setConnections([]))
-  }, [preset])
+  }, [preset, platform, sn])
 
   const matching = useMemo(() => {
     if (!catalog) return []
@@ -44,8 +54,8 @@ export default function RunDialog({ preset }) {
   }
 
   function submit() {
-    const selection = { modules: [], nodeids: [], marker: marker || null, connection_id: connectionId || null }
-    let label = 'Full suite'
+    const selection = { modules: [], nodeids: [], marker: marker || null, connection_id: connectionId || null, platform }
+    let label = sn ? 'ServiceNow full suite' : 'Full suite'
     if (mode === 'modules') {
       selection.modules = modules
       label = catalog.modules.filter(m => modules.includes(m.key)).map(m => m.label).join(', ')
@@ -60,7 +70,9 @@ export default function RunDialog({ preset }) {
     startRun(selection, label)
   }
 
+  const screenTests = sn ? matching.filter(t => t.markers.includes('ui')).length : 0
   const canRun = catalog && matching.length > 0 && (mode !== 'modules' || modules.length > 0)
+    && (!sn || (connections && connections.length > 0))
 
   useEffect(() => {
     const onKey = e => {
@@ -75,7 +87,7 @@ export default function RunDialog({ preset }) {
 
   return (
     <Modal
-      title="Run tests"
+      title={sn ? 'Run ServiceNow tests' : 'Run tests'}
       onClose={closeRunDialog}
       footer={(
         <>
@@ -91,12 +103,17 @@ export default function RunDialog({ preset }) {
         </>
       )}
     >
-      {connections && !connections.length && (
+      {connections && !connections.length && (sn ? (
+        <Alert tone="warning" icon={TriangleAlert}>
+          No ServiceNow instance is added yet.{' '}
+          <Link to="/settings" onClick={closeRunDialog}>Add one in Settings</Link> to run these tests.
+        </Alert>
+      ) : (
         <Alert tone="warning" icon={TriangleAlert}>
           No Salesforce org is connected, so tests that call Salesforce will error.{' '}
           <Link to="/settings" onClick={closeRunDialog}>Add an org in Settings</Link>.
         </Alert>
-      )}
+      ))}
       {error && <Alert tone="danger">Could not load the test catalog: {error.message}</Alert>}
       {!catalog && !error && <SkeletonRows rows={3} />}
 
@@ -152,7 +169,7 @@ export default function RunDialog({ preset }) {
 
           {connections?.length > 0 && (
             <label className="field">
-              Salesforce org
+              {sn ? 'ServiceNow instance' : 'Salesforce org'}
               <select className="select" value={connectionId} onChange={e => setConnectionId(e.target.value)}>
                 {connections.map(c => (
                   <option key={c.id} value={String(c.id)}>
@@ -160,7 +177,8 @@ export default function RunDialog({ preset }) {
                   </option>
                 ))}
               </select>
-              <span className="hint">{connections.find(c => String(c.id) === connectionId)?.login_host}</span>
+              <span className="hint">{sn ? instanceHint(connections.find(c => String(c.id) === connectionId))
+                : connections.find(c => String(c.id) === connectionId)?.login_host}</span>
             </label>
           )}
 
@@ -174,6 +192,14 @@ export default function RunDialog({ preset }) {
             </select>
             <span className="hint">Only tests tagged with this pytest marker will run.</span>
           </label>
+
+          {screenTests > 0 && (
+            <Alert tone="info" icon={Info}>
+              {plural(screenTests, 'screen test')} in this selection {screenTests === 1 ? 'needs' : 'need'} a browser.
+              The website has none, so {screenTests === 1 ? 'it is' : 'they are'} reported as skipped here;
+              GitHub Actions runs them and sends the results to this portal.
+            </Alert>
+          )}
 
           {catalog && matching.length === 0 && (mode !== 'modules' || modules.length > 0) && (
             <Alert tone="warning" icon={TriangleAlert}>No tests match this selection.</Alert>

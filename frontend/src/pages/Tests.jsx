@@ -28,10 +28,12 @@ function matchesStatus(t, status) {
 }
 
 export default function Tests() {
-  const { openRunDialog, activeRun, health, notify, session } = usePortal()
-  const canWrite = !!(session?.browser_tests && session?.can_manage)
+  const { openRunDialog, activeRun, health, notify, session, platform, platformInfo } = usePortal()
+  const sn = platform === 'servicenow'
+  // Writing tests in the portal is for the Salesforce suite only.
+  const canWrite = !sn && !!(session?.browser_tests && session?.can_manage)
   const [params, setParams] = useSearchParams()
-  const catalog = useData(Q.tests())
+  const catalog = useData(Q.tests(platform))
   const [selected, setSelected] = useState(() => new Set())
   const [rescanning, setRescanning] = useState(false)
 
@@ -53,7 +55,7 @@ export default function Tests() {
 
   async function rescan() {
     setRescanning(true)
-    await catalog.reload(() => api.tests({ refresh: true }))
+    await catalog.reload(() => api.tests({ refresh: true, platform }))
     setRescanning(false)
     notify({ tone: 'success', title: 'Catalog rescanned', duration: 3000 })
   }
@@ -94,7 +96,7 @@ export default function Tests() {
 
   function runSelected() {
     const ids = tests.filter(t => selected.has(t.nodeid)).map(t => t.nodeid)
-    openRunDialog({ mode: 'tests', nodeids: ids, label: plural(ids.length, 'selected test') })
+    openRunDialog({ mode: 'tests', nodeids: ids, label: plural(ids.length, 'selected test'), platform })
   }
 
   const groups = modules
@@ -105,9 +107,13 @@ export default function Tests() {
     <>
       <div className="page-head">
         <div>
-          <div className="eyebrow">CATALOG</div>
+          <div className="eyebrow">CATALOG · {platformInfo.label.toUpperCase()}</div>
           <h1>Test cases</h1>
-          <p>Discovered from the repository by pytest collection, with each test’s recent history.</p>
+          <p>
+            {sn
+              ? 'The ServiceNow suite: API tests, native ATF suites and screen tests, with each test’s recent history.'
+              : 'Discovered from the repository by pytest collection, with each test’s recent history.'}
+          </p>
         </div>
         <div className="actions">
           {canWrite && (
@@ -223,7 +229,7 @@ export default function Tests() {
                           <button
                             className="btn sm"
                             disabled={!canRun}
-                            onClick={() => openRunDialog({ mode: 'tests', nodeids: [t.nodeid], label: t.name })}
+                            onClick={() => openRunDialog({ mode: 'tests', nodeids: [t.nodeid], label: t.name, platform })}
                             aria-label={`Run ${t.name}`}
                           >
                             <Play size={12} /> Run
@@ -252,7 +258,7 @@ export default function Tests() {
                   <button
                     className="btn sm"
                     disabled={!m.test_count || !canRun}
-                    onClick={() => openRunDialog({ mode: 'modules', modules: [m.key] })}
+                    onClick={() => openRunDialog({ mode: 'modules', modules: [m.key], platform })}
                     aria-label={`Run ${m.label}`}
                   >
                     <Play size={12} /> Run

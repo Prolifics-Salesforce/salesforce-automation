@@ -12,7 +12,7 @@ from framework.services.apex_test_service import utc_now
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_TESTS = 5000
-KINDS = ("ui",)
+KINDS = ("ui", "sn_ui")
 
 
 class BadReport(ValueError):

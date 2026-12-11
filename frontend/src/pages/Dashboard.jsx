@@ -234,14 +234,17 @@ function SuiteMap({ tests, modules, live, loading }) {
 /* ------------------------------------------------------------------ page */
 
 export default function Dashboard() {
-  const { health, openRunDialog, activeRun, live } = usePortal()
+  const { health, openRunDialog, activeRun, live: liveRun, platform } = usePortal()
+  const sn = platform === 'servicenow'
+  // Live tiles only for a run of the platform on screen.
+  const live = liveRun && (liveRun.kind === 'sn' || liveRun.kind === 'sn_ui') === sn ? liveRun : null
   const navigate = useNavigate()
-  const stats = useData(Q.stats(WINDOW))
+  const stats = useData(Q.stats(WINDOW, sn ? 'sn' : 'pytest'))
   const apexStats = useData(Q.stats(WINDOW, 'apex'))
   const a = apexStats.data
   const apexLast = a?.last_run
   const apexTrend = a?.trend || []
-  const catalog = useData(Q.tests())
+  const catalog = useData(Q.tests(platform))
 
   const s = stats.data
   const tests = useMemo(() => catalog.data?.tests || [], [catalog.data])
@@ -255,7 +258,7 @@ export default function Dashboard() {
     .sort((a, b) => b.avg_duration_s - a.avg_duration_s)
     .slice(0, 5)
   const recent = s?.trend ? [...s.trend].reverse().slice(0, 6) : []
-  const busy = !!(activeRun || live)
+  const busy = !!(activeRun || liveRun)
 
   function moduleHealth(key) {
     const list = tests.filter(t => t.module === key)
@@ -273,7 +276,13 @@ export default function Dashboard() {
 
   return (
     <>
-      {health && !health.salesforce_configured && (
+      {sn && health && !health.servicenow_configured && (
+        <Alert tone="warning" icon={TriangleAlert}>
+          <strong>No ServiceNow instance is added.</strong> Add one under{' '}
+          <Link to="/settings">Settings → ServiceNow instances</Link> to run these tests.
+        </Alert>
+      )}
+      {!sn && health && !health.salesforce_configured && (
         <Alert tone="warning" icon={TriangleAlert}>
           <strong>No Salesforce org is connected.</strong> Add one under{' '}
           <Link to="/settings">Settings → Salesforce orgs</Link>. Until then, tests that call Salesforce report an error.
@@ -289,7 +298,7 @@ export default function Dashboard() {
       <Deck
         s={s} tests={tests} failing={failing} flaky={flaky} modules={modules}
         loading={stats.loading} live={live}
-        onRun={() => openRunDialog()} canRun={!busy && !!health}
+        onRun={() => openRunDialog({ platform })} canRun={!busy && !!health}
       />
 
       <Section
@@ -398,7 +407,7 @@ export default function Dashboard() {
                         <button
                           className="btn sm"
                           disabled={!h.total || busy || !health}
-                          onClick={() => openRunDialog({ mode: 'modules', modules: [m.key] })}
+                          onClick={() => openRunDialog({ mode: 'modules', modules: [m.key], platform })}
                           aria-label={`Run ${m.label}`}
                         >
                           <Play size={12} /> Run
@@ -459,7 +468,7 @@ export default function Dashboard() {
         </Card>
       </Section>
 
-      <Section
+      {!sn && <Section
         no="05"
         title="Apex"
         sub="The org’s own Apex tests, run by Salesforce: results and code coverage per run."
@@ -512,7 +521,7 @@ export default function Dashboard() {
               </Card>
             </div>
           )}
-      </Section>
+      </Section>}
     </>
   )
 }

@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
   ArrowRight, FlaskConical, History, LayoutDashboard, Moon, Play, Search,
-  Server, Sun, Boxes, CircleDot, FilePlus,
+  Server, Sun, Boxes, CircleDot, FilePlus, Repeat,
 } from 'lucide-react'
 import { usePortal } from '../context/PortalContext'
 import { peekQuery } from '../lib/query'
@@ -18,7 +18,7 @@ function matches(text, query) {
 
 export default function CommandPalette({ onClose }) {
   const navigate = useNavigate()
-  const { openRunDialog, theme, toggleTheme, activeRun, health, session } = usePortal()
+  const { openRunDialog, theme, toggleTheme, activeRun, health, session, platform, setPlatform } = usePortal()
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
   const ref = useRef(null)
@@ -27,23 +27,26 @@ export default function CommandPalette({ onClose }) {
   useDialog(ref, close)
 
   const items = useMemo(() => {
-    const catalog = peekQuery('tests')
-    const stats = peekQuery('stats:30')
+    const sn = platform === 'servicenow'
+    const catalog = peekQuery(`tests:${platform}`)
+    const stats = peekQuery(`stats:${sn ? 'sn' : 'pytest'}:30`)
     const canRun = !activeRun && !!health
     const go = to => () => navigate(to)
-    const canWrite = !!(session?.browser_tests && session?.can_manage)
+    const canWrite = !sn && !!(session?.browser_tests && session?.can_manage)
+    const other = sn ? 'Salesforce' : 'ServiceNow'
 
     const all = [
       { group: 'Go to', icon: LayoutDashboard, label: 'Dashboard', hint: 'G D', href: '/', run: go('/') },
       { group: 'Go to', icon: History, label: 'Test runs', hint: 'G R', href: '/runs', run: go('/runs') },
       { group: 'Go to', icon: FlaskConical, label: 'Test cases', hint: 'G T', href: '/tests', run: go('/tests') },
-      { group: 'Go to', icon: Server, label: 'Settings · Salesforce orgs', hint: 'G E', href: '/settings', run: go('/settings') },
-      canRun && { group: 'Actions', icon: Play, label: 'Run full suite…', hint: 'R', run: () => openRunDialog({ mode: 'all' }) },
+      { group: 'Go to', icon: Server, label: 'Settings · orgs and instances', hint: 'G E', href: '/settings', run: go('/settings') },
+      { group: 'Actions', icon: Repeat, label: `Switch to ${other}`, run: () => setPlatform(sn ? 'salesforce' : 'servicenow') },
+      canRun && { group: 'Actions', icon: Play, label: `Run ${sn ? 'ServiceNow' : ''} full suite…`.replace('  ', ' '), hint: 'R', run: () => openRunDialog({ mode: 'all', platform }) },
       canWrite && { group: 'Actions', icon: FilePlus, label: 'Write a new test…', href: '/tests/new', run: go('/tests/new') },
       { group: 'Actions', icon: theme === 'dark' ? Sun : Moon, label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, run: toggleTheme },
       ...(canRun ? (catalog?.modules || []).filter(m => m.test_count).map(m => ({
         group: 'Actions', icon: Boxes, label: `Run ${m.label}…`, hint: `${m.test_count}`,
-        run: () => openRunDialog({ mode: 'modules', modules: [m.key] }),
+        run: () => openRunDialog({ mode: 'modules', modules: [m.key], platform }),
       })) : []),
       ...(stats?.trend || []).slice(-6).reverse().map(r => ({
         group: 'Recent runs', icon: CircleDot, label: `Run #${r.id} · ${RUN_STATUS[r.status]?.label || r.status} · ${r.scope_label || 'Full suite'}`,
@@ -58,7 +61,7 @@ export default function CommandPalette({ onClose }) {
     const q = query.trim()
     if (!q) return all.filter(i => i.group !== 'Tests')
     return all.filter(i => matches(i.search || `${i.label} ${i.group}`, q)).slice(0, 40)
-  }, [query, navigate, openRunDialog, theme, toggleTheme, activeRun, health, session])
+  }, [query, navigate, openRunDialog, theme, toggleTheme, activeRun, health, session, platform, setPlatform])
 
   const active = Math.min(index, Math.max(items.length - 1, 0))
 

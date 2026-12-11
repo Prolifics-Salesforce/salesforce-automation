@@ -161,6 +161,28 @@ ALTER TABLE sf_connections ADD COLUMN IF NOT EXISTS is_production BOOLEAN;
 ALTER TABLE sf_connections ADD COLUMN IF NOT EXISTS allow_writes  BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE sf_connections ADD COLUMN IF NOT EXISTS can_run_apex  BOOLEAN;
 
+-- ServiceNow instances the ServiceNow tests run against (passwords encrypted)
+CREATE TABLE IF NOT EXISTS sn_instances (
+    id                 SERIAL PRIMARY KEY,
+    name               TEXT NOT NULL UNIQUE,
+    instance_url       TEXT NOT NULL,
+    api_user           TEXT NOT NULL,
+    api_password_enc   TEXT NOT NULL,
+    ui_user            TEXT,
+    ui_password_enc    TEXT,
+    atf_suite_id       TEXT,
+    environment        TEXT,
+    is_default         BOOLEAN NOT NULL DEFAULT FALSE,
+    allow_writes       BOOLEAN NOT NULL DEFAULT FALSE,
+    is_production      BOOLEAN,
+    instance_name      TEXT,
+    last_check_at      TIMESTAMPTZ,
+    last_check_ok      BOOLEAN,
+    last_check_message TEXT,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS custom_tests (
     id          SERIAL PRIMARY KEY,
     module      TEXT NOT NULL,
@@ -307,7 +329,7 @@ def _expire_stale(conn):
             finished_at = COALESCE(finished_at, now()),
             errors = COALESCE(errors, 'Run did not finish (timed out or was interrupted).')
         WHERE status = 'running'
-          AND CASE WHEN kind = 'pytest'
+          AND CASE WHEN kind IN ('pytest', 'sn')
                    THEN COALESCE(synced_at, started_at) < now() - make_interval(mins => %s)
                    ELSE started_at < now() - make_interval(mins => %s) END
         """,
@@ -494,7 +516,7 @@ def claim_run(run_id, lease_s):
         return conn.execute(
             """
             UPDATE test_runs SET synced_at = now() + make_interval(secs => %s)
-            WHERE id = %s AND status = 'running' AND kind = 'pytest' AND plan IS NOT NULL
+            WHERE id = %s AND status = 'running' AND kind IN ('pytest', 'sn') AND plan IS NOT NULL
               AND (synced_at IS NULL OR synced_at <= now())
             RETURNING id, plan, progress, selection, connection_id, started_at, trigger
             """,
@@ -728,7 +750,11 @@ RUN_STATUSES = {"running", "passed", "failed", "error", "timeout",
                 "no_tests", "aborted"}
 
 
-def list_runs(limit=20, offset=0, status=None, kind=None):
+SERVICENOW_KINDS = ("sn", "sn_ui")
+
+
+def list_runs(limit=20, offset=0, status=None, kind=None, platform=None):
+    """platform 'salesforce' or 'servicenow' limits the list to that platform's runs."""
     if not is_enabled():
         return [], 0
     ensure_schema()
@@ -739,6 +765,10 @@ def list_runs(limit=20, offset=0, status=None, kind=None):
     if kind:
         clauses.append("kind = %s")
         params.append(kind)
+    if platform == "servicenow":
+        clauses.append("kind IN ('sn', 'sn_ui')")
+    elif platform == "salesforce":
+        clauses.append("kind NOT IN ('sn', 'sn_ui')")
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with _connect() as conn:
         _expire_stale(conn)
@@ -807,7 +837,7 @@ def get_run(run_id):
 
 
 _COMPLETED = "status NOT IN ('running', 'aborted')"
-_KINDS = ("pytest", "apex", "deploy", "ui")
+_KINDS = ("pytest", "apex", "deploy", "ui", "sn", "sn_ui")
 
 
 def dashboard_stats(window=30, kind="pytest"):

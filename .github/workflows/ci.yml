@@ -32,6 +32,9 @@ jobs:
         run: python -m pytest portal_tests -q
       - name: Salesforce suites collect
         run: python -m pytest tests --collect-only -q
+      - name: ServiceNow suites collect
+        working-directory: servicenow
+        run: python -m pytest --collect-only -q
 
   frontend:
     runs-on: ubuntu-latest
@@ -54,6 +57,9 @@ jobs:
   # skipped, not failed, when they are missing:
   #   TESTHUB_URL, TESTHUB_TOKEN   portal address + an API token (Automation > CI & API tokens)
   #   SF_LOGIN_URL, SF_CLIENT_ID, SF_CLIENT_SECRET, SF_API_VERSION   a test org (screen tests)
+  #   SN_INSTANCE, SN_USER, SN_PASSWORD, SN_UI_USER, SN_UI_PASSWORD   a ServiceNow instance (screen tests)
+  # Optional repository variables: TESTHUB_SN_INSTANCE_ID (which saved instance the
+  # ServiceNow results belong to) and SN_BLOCK_WRITES=1 (never create records, for production).
 
   live-api-tests:
     # The smoke tests against the real org, through the portal, after each push to main.
@@ -124,4 +130,65 @@ jobs:
           path: |
             ui-results.xml
             ui-artifacts/
+          if-no-files-found: ignore
+
+  servicenow-screen-tests:
+    # ServiceNow forms in a real browser; results go to the portal as "ServiceNow screen tests".
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    needs: backend
+    runs-on: ubuntu-latest
+    env:
+      SN_INSTANCE: ${{ secrets.SN_INSTANCE }}
+      SN_USER: ${{ secrets.SN_USER }}
+      SN_PASSWORD: ${{ secrets.SN_PASSWORD }}
+      SN_UI_USER: ${{ secrets.SN_UI_USER }}
+      SN_UI_PASSWORD: ${{ secrets.SN_UI_PASSWORD }}
+      SN_BLOCK_WRITES: ${{ vars.SN_BLOCK_WRITES }}
+      TESTHUB_URL: ${{ secrets.TESTHUB_URL }}
+      TESTHUB_TOKEN: ${{ secrets.TESTHUB_TOKEN }}
+      TESTHUB_SN_INSTANCE_ID: ${{ vars.TESTHUB_SN_INSTANCE_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Check secrets
+        id: secrets
+        run: |
+          if [ -z "$SN_INSTANCE" ] || [ -z "$SN_USER" ] || [ -z "$SN_PASSWORD" ]; then
+            echo "::notice::SN_* secrets not set: ServiceNow screen tests skipped"; echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.secrets.outputs.run == 'true'
+        run: |
+          pip install -r requirements.txt playwright
+          python -m playwright install --with-deps chromium
+      - name: Is the instance awake?
+        id: awake
+        if: steps.secrets.outputs.run == 'true'
+        working-directory: servicenow
+        run: |
+          if python -c "from snow.client import SNClient; SNClient().query('sys_user', limit=1)"; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The ServiceNow instance could not be reached (developer instances sleep when unused): screen tests skipped"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: ServiceNow screen tests
+        if: steps.awake.outputs.ok == 'true'
+        working-directory: servicenow
+        run: python -m pytest -m ui --junitxml=../sn-ui-results.xml
+      - name: Send results to the portal
+        if: always() && steps.awake.outputs.ok == 'true' && env.TESTHUB_TOKEN != ''
+        run: python scripts/ci_run.py --platform servicenow --instance "$TESTHUB_SN_INSTANCE_ID" --import-junit sn-ui-results.xml --label "ServiceNow screen tests · ${GITHUB_REF_NAME}"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.awake.outputs.ok == 'true'
+        with:
+          name: servicenow-screen-results
+          path: |
+            sn-ui-results.xml
+            servicenow/screenshots/
+            servicenow/evidence/
           if-no-files-found: ignore

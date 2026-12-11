@@ -94,19 +94,24 @@ class _Progress:
 
 
 def run_tests(pytest_args=None, timeout=DEFAULT_TIMEOUT, extra_env=None, on_progress=None,
-              should_stop=None):
+              should_stop=None, platform="salesforce"):
     """Run pytest with the given (already validated) arguments.
 
-    extra_env:   Salesforce credentials of the selected connection.
+    extra_env:   credentials of the selected Salesforce org or ServiceNow instance.
+    platform:    "salesforce" (tests/ with the browser-written tests) or
+                 "servicenow" (servicenow/, a pytest project of its own).
     on_progress: called with a progress snapshot (about once a second)
                  while the tests run, for live views.
     should_stop: called about once a second; returning True stops pytest
                  (the run was aborted). Finished results are kept.
     """
-    from backend import custom_tests
+    from backend import catalog, custom_tests
 
     pytest_args = pytest_args or ["tests/"]
-    root, _ = custom_tests.workspace()
+    if platform == catalog.SERVICENOW:
+        root = catalog.SERVICENOW_ROOT
+    else:
+        root, _ = custom_tests.workspace()
 
     logger.info("Starting Pytest execution: %s", " ".join(pytest_args))
 

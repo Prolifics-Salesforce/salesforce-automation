@@ -148,10 +148,16 @@ def _stop_checker(run_id):
     return should_stop
 
 
+def _platform(row):
+    return (row.get("selection") or {}).get("platform") or "salesforce"
+
+
 def _run_env(row):
-    from backend import connections
+    from backend import connections, sn_instances
 
     conn_ref = (row.get("selection") or {}).get("connection_id")
+    if _platform(row) == "servicenow":
+        return sn_instances.run_env(sn_instances.resolve(conn_ref))
     creds = connections.resolve(conn_ref)
     return connections.run_env(creds)
 
@@ -172,8 +178,9 @@ def drive(run_id, budget_s=BUDGET_S):
         try:
             env = _run_env(row)
         except Exception as exc:
-            logger.exception("Run %s: cannot resolve its Salesforce org", run_id)
-            db.save_batch(run_id, [], "", f"Cannot use the chosen Salesforce org: {exc}\n", plan, progress)
+            logger.exception("Run %s: cannot resolve its org or instance", run_id)
+            what = "ServiceNow instance" if _platform(row) == "servicenow" else "Salesforce org"
+            db.save_batch(run_id, [], "", f"Cannot use the chosen {what}: {exc}\n", plan, progress)
             _finish(run_id, "error")
             return "finished"
         ran_one = False
@@ -194,6 +201,7 @@ def drive(run_id, budget_s=BUDGET_S):
                     extra_env=env,
                     on_progress=lambda snap: db.update_progress(run_id, _merge_progress(base, snap, plan)),
                     should_stop=should_stop,
+                    platform=_platform(row),
                 )
             except Exception as exc:
                 # Never lose the run: record the batch as errored and close it.
@@ -338,7 +346,7 @@ def tick(budget_s=BUDGET_S):
     safe("sweeper", sweeper.maybe_sweep)
 
     for run in db.running_runs():
-        if run["kind"] == "pytest":
+        if run["kind"] in ("pytest", "sn"):
             left = budget_s - (time.monotonic() - t0)
             if left > 60:
                 safe(f"drive_{run['id']}", lambda r=run, s=left: drive(r["id"], s))

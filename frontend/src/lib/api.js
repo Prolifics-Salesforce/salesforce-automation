@@ -73,11 +73,16 @@ export const api = {
   clerkSignedIn: () => request('/auth/signed-in', { method: 'POST' }),
   config: () => request('/config'),
   stats: (window = 30, kind = 'pytest') => request(`/stats?window=${window}&kind=${kind}`),
-  tests: ({ refresh = false } = {}) => request(`/tests${refresh ? '?refresh=true' : ''}`).then(cleanCatalog),
-  runs: ({ limit = 20, offset = 0, status, kind } = {}) => {
+  tests: ({ refresh = false, platform = 'salesforce' } = {}) => {
+    const q = new URLSearchParams({ platform })
+    if (refresh) q.set('refresh', 'true')
+    return request(`/tests?${q}`).then(cleanCatalog)
+  },
+  runs: ({ limit = 20, offset = 0, status, kind, platform } = {}) => {
     const q = new URLSearchParams({ limit, offset })
     if (status) q.set('status', status)
     if (kind) q.set('kind', kind)
+    if (platform) q.set('platform', platform)
     return request(`/runs?${q}`)
   },
   run: id => request(`/runs/${id}`).then(cleanRun),
@@ -127,6 +132,15 @@ export const api = {
   defaultConnection: id => request(`/connections/${id}/default`, { method: 'POST' }),
   checkConnection: id => request(`/connections/${id}/check`, { method: 'POST' }),
   checkDraft: (body, id) => request(`/connections/check${id ? `?id=${id}` : ''}`, { method: 'POST', body }),
+
+  snInstances: () => request('/sn-instances'),
+  createInstance: body => request('/sn-instances', { method: 'POST', body }),
+  updateInstance: (id, body) => request(`/sn-instances/${id}`, { method: 'PUT', body }),
+  deleteInstance: id => request(`/sn-instances/${id}`, { method: 'DELETE' }),
+  defaultInstance: id => request(`/sn-instances/${id}/default`, { method: 'POST' }),
+  checkInstance: id => request(`/sn-instances/${id}/check`, { method: 'POST' }),
+  checkInstanceDraft: (body, id) => request(`/sn-instances/check${id ? `?id=${id}` : ''}`, { method: 'POST', body }),
+  sweepInstance: (id, hours = 1) => request(`/sn-instances/${id}/sweep?older_than_hours=${hours}`, { method: 'POST' }),
 
   customTests: () => request('/custom-tests'),
   customTest: id => request(`/custom-tests/${id}`),

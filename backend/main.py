@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend import (
     activity, alerts, apex, appsettings, auth, catalog, clerk, connections, custom_tests, db, runs,
-    schedules, secretbox, sweeper, tokens, worker,
+    schedules, secretbox, sn_instances, sweeper, tokens, worker,
 )
 from backend.test_runner import DEFAULT_TIMEOUT, run_tests
 from framework.config.settings import settings
@@ -21,11 +21,11 @@ from framework.utilities.logger import get_logger
 
 logger = get_logger(__name__)
 
-APP_VERSION = "5.0.0"
+APP_VERSION = "6.0.0"
 
 app = FastAPI(
     title="SF TestHub API",
-    description="Run and track the Salesforce API test suite.",
+    description="Run and track the Salesforce and ServiceNow test suites.",
     version=APP_VERSION,
     docs_url="/api/docs",
     openapi_url="/api/openapi.json",
@@ -100,7 +100,16 @@ def health_check():
             else "error"
         ),
         "salesforce_configured": _salesforce_configured(),
+        "servicenow_configured": _servicenow_configured(),
     }
+
+
+def _servicenow_configured():
+    try:
+        return bool(sn_instances.list_instances())
+    except Exception:
+        logger.exception("Could not list ServiceNow instances")
+        return bool(sn_instances.env_instance())
 
 
 class LoginRequest(BaseModel):
@@ -213,6 +222,7 @@ def get_config():
             "api_version": (default or {}).get("api_version"),
             "timeout_s": settings.timeout,
         },
+        "servicenow": _servicenow_config(),
         "database": {
             "status": (
                 "not_configured" if database is None
@@ -240,6 +250,21 @@ def get_config():
     }
 
 
+def _servicenow_config():
+    try:
+        instances = sn_instances.list_instances()
+    except Exception:
+        logger.exception("Could not list ServiceNow instances")
+        instances = []
+    default = next((i for i in instances if i["is_default"]), None)
+    return {
+        "configured": bool(instances),
+        "instances": len(instances),
+        "default_instance": (default or {}).get("name"),
+        "host": (default or {}).get("host"),
+    }
+
+
 @protected.get("/tests/source")
 def repository_test_source(file: str):
     """A repository test file's code, for "Copy & edit" in the browser editor."""
@@ -249,11 +274,30 @@ def repository_test_source(file: str):
         raise HTTPException(status_code=404, detail=str(exc))
 
 
-@protected.get("/tests")
-def list_tests(refresh: bool = False, window: int = 30):
-    data = catalog.collect(force=refresh)
+def _platform(value):
     try:
-        stats = db.test_stats(window=max(1, min(window, 200)))
+        return catalog.platform_of(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _test_stats(platform, window):
+    """Per-test history; for ServiceNow, browser tests run in CI count too."""
+    if platform == catalog.SALESFORCE:
+        return db.test_stats(window=window)
+    stats = db.test_stats(window=window, kind="sn")
+    for nodeid, s in db.test_stats(window=window, kind="sn_ui").items():
+        if nodeid not in stats or (s.get("last_run_id") or 0) > (stats[nodeid].get("last_run_id") or 0):
+            stats[nodeid] = s
+    return stats
+
+
+@protected.get("/tests")
+def list_tests(refresh: bool = False, window: int = 30, platform: str = "salesforce"):
+    platform = _platform(platform)
+    data = catalog.collect(force=refresh, platform=platform)
+    try:
+        stats = _test_stats(platform, max(1, min(window, 200)))
     except Exception:
         logger.exception("Failed to load per-test stats")
         stats = {}
@@ -279,6 +323,7 @@ def list_tests(refresh: bool = False, window: int = 30):
         "markers": data["markers"],
         "collection_error": data["collection_error"],
         "window": window,
+        "platform": platform,
     }
 
 
@@ -287,6 +332,8 @@ class RunRequest(BaseModel):
     marker: Optional[str] = Field(default=None, max_length=64)
     nodeids: List[str] = Field(default_factory=list, max_length=500)
     connection_id: Optional[str] = Field(default=None, max_length=20)
+    # "servicenow" runs the ServiceNow tests; connection_id is then an instance id.
+    platform: str = Field(default="salesforce", max_length=20)
 
 
 def _trigger(request):
@@ -298,15 +345,17 @@ def _start(body: RunRequest, request: Request):
     """Start an API test run in the background; follow it at /runs/{id}."""
     if not db.is_enabled():
         return _execute(body)
+    platform = _platform(body.platform)
     actor, _ = activity.actor_of(request)
     try:
         run_id = runs.start_api_run(body.modules, body.nodeids, body.marker, body.connection_id,
-                                    trigger=_trigger(request), started_by=actor)
+                                    trigger=_trigger(request), started_by=actor, platform=platform)
     except db.RunInProgress as exc:
         raise HTTPException(status_code=409, detail=f"Run #{exc.run_id} is still in progress. Wait for it to finish.")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    activity.record(request, "run.started", f"run #{run_id}", {"kind": "pytest"})
+    activity.record(request, "run.started", f"run #{run_id}",
+                    {"kind": "sn" if platform == catalog.SERVICENOW else "pytest"})
     appsettings_note_url(request)
     worker.kick(run_id, worker.public_base_url(request), request.headers.get("cookie"))
     return _iso(db.get_run(run_id))
@@ -325,11 +374,17 @@ def appsettings_note_url(request):
 
 def _execute(body: RunRequest, trigger="Portal"):
     """Without a database: run in this request (no history, no batching)."""
+    platform = _platform(body.platform)
     try:
         args, label, selection = catalog.build_selection(
-            modules=body.modules, marker=body.marker, nodeids=body.nodeids
+            modules=body.modules, marker=body.marker, nodeids=body.nodeids, platform=platform
         )
-        creds = connections.resolve(body.connection_id)
+        if platform == catalog.SERVICENOW:
+            creds = sn_instances.resolve(body.connection_id)
+            run_env = sn_instances.run_env(creds)
+        else:
+            creds = connections.resolve(body.connection_id)
+            run_env = connections.run_env(creds)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -347,7 +402,7 @@ def _execute(body: RunRequest, trigger="Portal"):
 
     try:
         report = (lambda p: db.update_progress(run_id, p)) if run_id else None
-        run = run_tests(args, extra_env=connections.run_env(creds), on_progress=report)
+        run = run_tests(args, extra_env=run_env, on_progress=report, platform=platform)
     except Exception as exc:
         logger.exception("Test runner crashed")
         if run_id:
@@ -393,14 +448,17 @@ def execute_all_tests(request: Request):
 
 
 @protected.get("/runs")
-def list_runs(limit: int = 20, offset: int = 0, status: Optional[str] = None, kind: Optional[str] = None):
+def list_runs(limit: int = 20, offset: int = 0, status: Optional[str] = None, kind: Optional[str] = None,
+              platform: Optional[str] = None):
     if status and status not in db.RUN_STATUSES:
         raise HTTPException(status_code=400, detail="Unknown status filter")
-    if kind and kind not in ("pytest", "apex", "deploy", "ui"):
+    if kind and kind not in ("pytest", "apex", "deploy", "ui", "sn", "sn_ui"):
         raise HTTPException(status_code=400, detail="Unknown run kind")
+    platform = _platform(platform) if platform else None
     try:
         rows, total = db.list_runs(
-            limit=max(1, min(limit, 100)), offset=max(0, offset), status=status, kind=kind
+            limit=max(1, min(limit, 100)), offset=max(0, offset), status=status, kind=kind,
+            platform=platform,
         )
     except Exception as exc:
         logger.exception("Failed to load test runs")
@@ -503,13 +561,16 @@ def import_results(body: ImportRequest, request: Request):
     _require_db()
     from backend import imports
     connection = None
+    if body.kind not in ("ui", "sn_ui"):
+        raise HTTPException(status_code=400, detail="kind must be 'ui' (Salesforce) or 'sn_ui' (ServiceNow)")
     if body.connection_id:
         try:
-            org = connections.get_public(body.connection_id)
+            org = (sn_instances.get_public(body.connection_id) if body.kind == "sn_ui"
+                   else connections.get_public(body.connection_id))
         except ValueError:
             org = None
         if not org:
-            raise HTTPException(status_code=400, detail="Unknown org")
+            raise HTTPException(status_code=400, detail="Unknown org" if body.kind == "ui" else "Unknown instance")
         connection = {"db_id": org["id"] if org.get("source") == "database" else None,
                       "name": org.get("name"), "environment": org.get("environment")}
     if body.ci_url and not body.ci_url.startswith("https://"):
@@ -568,7 +629,7 @@ def export_junit(run_id: int):
 
 @protected.get("/stats")
 def get_stats(window: int = 30, kind: str = "pytest"):
-    if kind not in ("pytest", "apex"):
+    if kind not in ("pytest", "apex", "sn", "sn_ui"):
         raise HTTPException(status_code=400, detail="Unknown run kind")
     try:
         stats = db.dashboard_stats(window=max(1, min(window, 200)), kind=kind)
@@ -673,6 +734,100 @@ def sweep_connection(conn_id: str, request: Request, older_than_hours: int = 1):
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Clean-up failed: {exc}")
     activity.record(request, "org.swept", f"org {conn_id}", deleted)
+    return {"ok": True, "deleted": deleted, "total": sum(deleted.values())}
+
+
+# ---------------------------------------------------- ServiceNow instances
+
+class InstanceBody(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=60)
+    instance_url: Optional[str] = Field(default=None, max_length=255)
+    api_user: Optional[str] = Field(default=None, max_length=100)
+    api_password: Optional[str] = Field(default=None, max_length=255)
+    ui_user: Optional[str] = Field(default=None, max_length=100)
+    ui_password: Optional[str] = Field(default=None, max_length=255)
+    atf_suite_id: Optional[str] = Field(default=None, max_length=40)
+    environment: Optional[str] = Field(default=None, max_length=20)
+    is_default: Optional[bool] = None
+    allow_writes: Optional[bool] = None
+
+
+_INSTANCE_SECRETS = ("api_password", "ui_password")
+
+
+@protected.get("/sn-instances")
+def list_sn_instances():
+    return {"instances": sn_instances.list_instances(), "database_enabled": db.is_enabled()}
+
+
+@protected.post("/sn-instances/{instance_id}/check")
+def check_sn_instance(instance_id: str):
+    try:
+        return sn_instances.check_saved(instance_id)
+    except ValueError as exc:
+        raise _bad_request(exc)
+
+
+@admin.post("/sn-instances")
+def create_sn_instance(body: InstanceBody, request: Request):
+    try:
+        created = sn_instances.create(body.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise _bad_request(exc)
+    activity.record(request, "instance.created", created.get("name"))
+    return created
+
+
+@admin.post("/sn-instances/check")
+def check_draft_sn_instance(body: InstanceBody, id: Optional[int] = None):
+    try:
+        return sn_instances.check_draft(body.model_dump(exclude_none=True), instance_id=id)
+    except ValueError as exc:
+        raise _bad_request(exc)
+
+
+@admin.put("/sn-instances/{instance_id}")
+def update_sn_instance(instance_id: int, body: InstanceBody, request: Request):
+    changes = body.model_dump(exclude_unset=True)
+    try:
+        updated = sn_instances.update(instance_id, changes)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    detail = {k: ("(changed)" if k in _INSTANCE_SECRETS else v) for k, v in changes.items()}
+    activity.record(request, "instance.updated", updated.get("name"), detail)
+    return updated
+
+
+@admin.post("/sn-instances/{instance_id}/default")
+def default_sn_instance(instance_id: int, request: Request):
+    try:
+        sn_instances.set_default(instance_id)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    activity.record(request, "instance.default", f"instance #{instance_id}")
+    return {"ok": True}
+
+
+@admin.delete("/sn-instances/{instance_id}")
+def delete_sn_instance(instance_id: int, request: Request):
+    try:
+        sn_instances.delete(instance_id)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    activity.record(request, "instance.deleted", f"instance #{instance_id}")
+    return {"ok": True}
+
+
+@admin.post("/sn-instances/{instance_id}/sweep")
+def sweep_sn_instance(instance_id: str, request: Request, older_than_hours: int = 1):
+    """Delete test records ('ATF-PY: …') the tests left behind on this instance."""
+    if db.running_runs():
+        raise HTTPException(status_code=409, detail="Wait for the current run to finish first")
+    try:
+        deleted = sn_instances.sweep(instance_id, max(0, min(older_than_hours, 72)))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Clean-up failed: {exc}")
+    activity.record(request, "instance.swept", f"instance {instance_id}", deleted)
     return {"ok": True, "deleted": deleted, "total": sum(deleted.values())}
 
 
@@ -891,7 +1046,7 @@ def run_schedule_now(schedule_id: int, request: Request):
         raise _bad_request(exc)
     schedules.record_manual_run(s["id"], run_id)
     activity.record(request, "run.started", f"run #{run_id}", {"schedule": s["name"]})
-    if s["kind"] == "pytest":
+    if s["kind"] in ("pytest", "sn"):
         worker.kick(run_id, worker.public_base_url(request), request.headers.get("cookie"))
     return _iso(db.get_run(run_id))
 

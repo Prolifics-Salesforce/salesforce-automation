@@ -41,3 +41,10 @@ frontend/dist/
 
 .vercel
 .env*
+
+# ServiceNow tests: local settings and evidence
+servicenow/screenshots/
+servicenow/evidence/
+servicenow/report.html
+servicenow/results.xml
+servicenow/atf_ui_tests.xml

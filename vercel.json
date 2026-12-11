@@ -7,8 +7,8 @@
   "functions": {
     "api/index.py": {
       "maxDuration": 300,
-      "includeFiles": "{backend/**,framework/**,tests/**,config/**,conftest.py,pytest.ini}",
-      "excludeFiles": "{frontend/**,.venv/**,logs/**,reports/**,**/__pycache__/**}"
+      "includeFiles": "{backend/**,framework/**,tests/**,config/**,servicenow/**,conftest.py,pytest.ini}",
+      "excludeFiles": "{frontend/**,.venv/**,logs/**,reports/**,**/__pycache__/**,servicenow/.env,servicenow/evidence/**,servicenow/screenshots/**}"
     }
   },
   "rewrites": [

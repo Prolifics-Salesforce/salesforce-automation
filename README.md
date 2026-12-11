@@ -3,7 +3,8 @@
 A modular Salesforce API test automation framework (Python + Pytest) with a
 web dashboard (React) to run the suite and keep a history of every run. It
 also runs each org's own **Apex tests** and tracks their results and code
-coverage.
+coverage, and a second suite for **ServiceNow** (see "ServiceNow testing");
+the switch next to the logo chooses which platform the pages show.
 
 **Live:** https://salesforce-automation-omega.vercel.app
 (API docs: https://salesforce-automation-omega.vercel.app/api/docs)
@@ -25,6 +26,7 @@ coverage.
     frontend/            React dashboard (see frontend/README.md)
     scripts/             Vercel helpers (push .env settings to Vercel)
     tests/               Salesforce test suites (see "What is tested")
+    servicenow/          ServiceNow suite: API, native ATF and browser tests
     portal_tests/        Unit tests for the portal itself (no Salesforce)
     .github/workflows/   CI: build, lint and unit tests on every push
     vercel.json          Build, routing and function settings
@@ -198,6 +200,51 @@ records its edition and production status.
 For production, use **Would it deploy?** (check-only, nothing is saved),
 Apex tests (they roll back), and the read-only API modules (Org Health &
 Limits, Reports, Access & Sharing object/field checks, Metadata).
+
+## ServiceNow testing
+
+The `servicenow/` folder is a second, self-contained pytest suite. Choose
+**ServiceNow** with the switch next to the logo: Overview, Tests, Runs and the
+run dialog then show this suite; schedules, Slack/Teams alerts, known issues,
+the activity log and API tokens cover both platforms.
+
+| Module | Tests | Where it runs |
+|---|---|---|
+| Incident Management | Table API: create, update, priority matrix; incident forms in a browser | API: website · screens: GitHub Actions |
+| Change & Problem | create, open and filter change requests and problems | GitHub Actions |
+| Sign-in & Navigation | sign-in, wrong password, module lists | GitHub Actions |
+| Service Portal & Catalog | portal home, ordering a catalog item | GitHub Actions |
+| Native ATF Suites | starts a ServiceNow ATF suite (sn_cicd API) and waits for it | website |
+
+**Instances.** An admin adds each instance in Settings → ServiceNow
+instances: URL, API user and password, optionally a separate browser-test
+user and the sys_id of an ATF suite. Passwords are encrypted like the
+Salesforce secrets. **Test** checks the sign-in, reads
+`glide.installation.production`, and says clearly when a developer instance
+is asleep (wake it at developer.servicenow.com). Without a database, the
+server variables `SN_INSTANCE`, `SN_USER`, `SN_PASSWORD` (and optionally
+`SN_UI_USER`, `SN_UI_PASSWORD`, `SN_ATF_SUITE_SYS_ID`) define one instance.
+
+**Production guard.** Developer instances (devNNNN.service-now.com) are
+test instances; any other instance counts as production until **Test**
+shows otherwise. On production, tests marked `writes` are skipped unless
+**Allow tests that create records** is on. Test records start with
+`ATF-PY:`; the hourly clean-up (and the **Clean up** button) deletes ones
+older than an hour that the test users created.
+
+**Browser tests** need Chromium, which the website does not have: there they
+are reported as skipped. The `servicenow-screen-tests` job in
+`.github/workflows/ci.yml` runs them (secrets `SN_INSTANCE`, `SN_USER`,
+`SN_PASSWORD`, `SN_UI_USER`, `SN_UI_PASSWORD`; optional variables
+`TESTHUB_SN_INSTANCE_ID` and `SN_BLOCK_WRITES=1`) and sends the results to
+the portal as "ServiceNow screen tests". Locally:
+
+    cd servicenow
+    pip install playwright && python -m playwright install chromium
+    python -m pytest -m ui            # reads servicenow/.env (never committed)
+
+From CI or a script: `python scripts/ci_run.py --platform servicenow`
+(add `--instance <id>`, `--modules incident`, or `--marker api`).
 
 ## 2. Salesforce Orgs and Environment Variables
 

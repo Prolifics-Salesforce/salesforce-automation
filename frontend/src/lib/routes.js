@@ -27,8 +27,11 @@ export const Pages = {
 
 export const RUNS_PAGE_SIZE = 20
 
-export function runsQuery(status, page = 1, kind = '') {
-  const params = { limit: RUNS_PAGE_SIZE, offset: (page - 1) * RUNS_PAGE_SIZE }
+/** The platform chosen in the header (kept in the browser). */
+export const savedPlatform = () => (localStorage.getItem('testhub-platform') === 'servicenow' ? 'servicenow' : 'salesforce')
+
+export function runsQuery(status, page = 1, kind = '', platform = savedPlatform()) {
+  const params = { limit: RUNS_PAGE_SIZE, offset: (page - 1) * RUNS_PAGE_SIZE, platform }
   if (status) params.status = status
   if (kind) params.kind = kind
   return Q.runs(params)
@@ -40,14 +43,14 @@ export function prefetchRoute(href) {
   if (run) {
     loaders.runDetail()
     prefetchQuery(Q.run(run[1]))
-    prefetchQuery(Q.tests(), 60000)
+    prefetchQuery(Q.tests(savedPlatform()), 60000)
     return
   }
   switch (path) {
     case '/':
       loaders.dashboard()
-      prefetchQuery(Q.stats(30))
-      prefetchQuery(Q.tests(), 60000)
+      prefetchQuery(Q.stats(30, savedPlatform() === 'servicenow' ? 'sn' : 'pytest'))
+      prefetchQuery(Q.tests(savedPlatform()), 60000)
       break
     case '/runs':
       loaders.runs()
@@ -55,7 +58,7 @@ export function prefetchRoute(href) {
       break
     case '/tests':
       loaders.tests()
-      prefetchQuery(Q.tests(), 60000)
+      prefetchQuery(Q.tests(savedPlatform()), 60000)
       break
     case '/apex':
       loaders.apex()
@@ -69,6 +72,7 @@ export function prefetchRoute(href) {
       loaders.settings()
       prefetchQuery(Q.config(), 60000)
       prefetchQuery(Q.connections())
+      prefetchQuery(Q.snInstances())
       break
     default:
   }

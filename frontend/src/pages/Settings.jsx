@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import {
-  CircleCheck, CircleX, Cloud, Database, Eye, EyeOff, KeyRound, Loader, LogIn,
+  CircleCheck, CircleX, Cloud, Database, Eye, EyeOff, KeyRound, Loader, LogIn, Workflow,
   Eraser, Lock, Pencil, Plug, Plus, Server, ShieldAlert, ShieldCheck, Star, Trash2, TriangleAlert,
 } from 'lucide-react'
 import { useData, usePortal } from '../context/PortalContext'
@@ -8,6 +8,7 @@ import { api } from '../lib/api'
 import { fetchQuery, Q } from '../lib/query'
 import { relativeTime } from '../lib/format'
 import { Alert, Card, EmptyState, Modal, SkeletonRows } from '../components/ui'
+import ServiceNowInstances from '../components/ServiceNowInstances'
 
 function Check({ ok, okText, badText, warn }) {
   if (ok) return <span className="badge passed"><CircleCheck size={13} aria-hidden="true" />{okText}</span>
@@ -339,7 +340,7 @@ export default function Settings() {
         <div>
           <div className="eyebrow">CONFIGURATION</div>
           <h1>Settings</h1>
-          <p>Salesforce orgs the tests run against, plus server status. Client secrets are encrypted and never shown again.</p>
+          <p>Salesforce orgs and ServiceNow instances the tests run against, plus server status. Secrets and passwords are encrypted and never shown again.</p>
         </div>
         {canManage && (
           <div className="actions">
@@ -394,6 +395,8 @@ export default function Settings() {
           <li>Paste them into <em>Add org</em> here and press <strong>Test connection</strong>.</li>
         </ol>
       </details>
+
+      <ServiceNowInstances canManage={canManage} icon={Workflow} onChanged={refresh} />
 
       {config.error && <Alert tone="danger">Could not load configuration: {config.error.message}</Alert>}
 

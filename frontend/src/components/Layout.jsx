@@ -1,10 +1,10 @@
 import { Suspense, useEffect, useRef, useState } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router'
 import {
-  Braces, CalendarClock, Check, FlaskConical, History, LayoutDashboard, LogOut, Moon, Play,
+  Braces, CalendarClock, Check, ChevronDown, FlaskConical, History, LayoutDashboard, LogOut, Moon, Play,
   Search, Server, Sun,
 } from 'lucide-react'
-import { usePortal } from '../context/PortalContext'
+import { PLATFORMS, usePortal } from '../context/PortalContext'
 import { api } from '../lib/api'
 import { clerkSignOut } from '../lib/clerkSession'
 import { isTyping, useIndicator, useNow } from '../lib/hooks'
@@ -20,7 +20,7 @@ const NAV = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, title: 'Overview' },
   { to: '/runs', label: 'Runs', icon: History, title: 'Test runs' },
   { to: '/tests', label: 'Tests', icon: FlaskConical, title: 'Test cases' },
-  { to: '/apex', label: 'Apex', icon: Braces, title: 'Apex tests' },
+  { to: '/apex', label: 'Apex', icon: Braces, title: 'Apex tests', only: 'salesforce' },
   { to: '/automation', label: 'Automation', icon: CalendarClock, title: 'Schedules, alerts and CI' },
   { to: '/settings', label: 'Settings', icon: Server, title: 'Settings' },
 ]
@@ -58,9 +58,11 @@ function SystemStatus({ health, healthLoaded }) {
     ['Database', !health ? ['', '—'] : health.database === 'connected' ? ['ok', 'Connected']
       : health.database === 'not_configured' ? ['warn', 'Not configured'] : ['bad', 'Error']],
     ['Salesforce', !health ? ['', '—'] : health.salesforce_configured ? ['ok', 'Configured'] : ['warn', 'Not configured']],
+    ['ServiceNow', !health ? ['', '—'] : health.servicenow_configured ? ['ok', 'Configured'] : ['', 'Not added']],
   ]
   const states = rows.map(r => r[1][0])
-  const worst = states.includes('bad') ? 'bad' : states.includes('warn') ? 'warn' : states.every(s => s === 'ok') ? 'ok' : ''
+  const worst = states.includes('bad') ? 'bad' : states.includes('warn') ? 'warn'
+    : healthLoaded && health ? 'ok' : states.every(s => s === 'ok') ? 'ok' : ''
   const summary = { ok: 'All systems normal', warn: 'Setup needed', bad: 'Degraded', '': 'Checking' }[worst]
 
   return (
@@ -87,11 +89,85 @@ function SystemStatus({ health, healthLoaded }) {
   )
 }
 
+const PLATFORM_HINT = {
+  salesforce: 'API tests, Apex and screen tests for your Salesforce orgs',
+  servicenow: 'API, ATF and screen tests for your ServiceNow instances',
+}
+
+function PlatformSwitch() {
+  const { platform, setPlatform } = usePortal()
+  const [open, setOpen] = useState(false)
+  const ref = useRef(null)
+  const location = useLocation()
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    if (!open) return undefined
+    const onDown = e => { if (!ref.current?.contains(e.target)) setOpen(false) }
+    const onKey = e => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  function choose(key) {
+    setOpen(false)
+    if (key === platform) return
+    setPlatform(key)
+    // Apex and run details belong to one platform; go somewhere that fits.
+    if (key === 'servicenow' && location.pathname.startsWith('/apex')) navigate('/')
+    if (location.pathname.startsWith('/runs/')) navigate('/runs')
+  }
+
+  const current = PLATFORMS[platform]
+  return (
+    <div className="platform" ref={ref}>
+      <button
+        className="platform-button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Platform: ${current.label}. Switch platform`}
+        title="Switch between Salesforce and ServiceNow"
+        onClick={() => setOpen(o => !o)}
+      >
+        <span className={`platform-dot ${platform}`} aria-hidden="true" />
+        <span className="platform-long">{current.label}</span>
+        <span className="platform-short">{current.short}</span>
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="sys-pop platform-pop" role="menu" aria-label="Platform">
+          {Object.values(PLATFORMS).map(p => (
+            <button
+              key={p.key}
+              role="menuitemradio"
+              aria-checked={p.key === platform}
+              className={`platform-item ${p.key === platform ? 'on' : ''}`}
+              onClick={() => choose(p.key)}
+            >
+              <span className={`platform-dot ${p.key}`} aria-hidden="true" />
+              <span style={{ minWidth: 0 }}>
+                <span className="name">{p.label}</span>
+                <span className="hint">{PLATFORM_HINT[p.key]}</span>
+              </span>
+              {p.key === platform && <Check size={15} aria-hidden="true" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function Layout() {
   const {
     health, healthLoaded, activeRun, live, openRunDialog, runDialog, theme, toggleTheme,
-    session, setSession, notify,
+    session, setSession, notify, platform,
   } = usePortal()
+  const nav = NAV.filter(n => !n.only || n.only === platform)
   // Busy when this browser started a run, or one is live on the server.
   const busy = !!(activeRun || live)
   const prog = live?.progress
@@ -100,7 +176,7 @@ export default function Layout() {
   const location = useLocation()
   const navigate = useNavigate()
   const [paletteOpen, setPaletteOpen] = useState(false)
-  const [navRef, pill] = useIndicator(location.pathname)
+  const [navRef, pill] = useIndicator(`${location.pathname}|${platform}`)
   const pendingG = useRef(0)
 
   const current = NAV.find(n => isActive(n.to, location.pathname))
@@ -152,12 +228,13 @@ export default function Layout() {
         <div className="topbar-inner">
           <Link to="/" className="brand" onMouseEnter={() => prefetchRoute('/')} aria-label="SF TestHub home">
             <span className="brand-mark"><Check size={15} strokeWidth={3} aria-hidden="true" /></span>
-            <span>TestHub <span className="brand-sub">/ Salesforce</span></span>
+            <span>TestHub</span>
           </Link>
+          <PlatformSwitch />
 
           <nav className="nav" aria-label="Main" ref={navRef}>
             <span className="nav-indicator" style={pill} aria-hidden="true" />
-            {NAV.map(item => {
+            {nav.map(item => {
               const active = isActive(item.to, location.pathname)
               return (
                 <Link
@@ -238,14 +315,14 @@ export default function Layout() {
 
       <main className="content" id="main" tabIndex={-1}>
         <Suspense fallback={<div className="card"><SkeletonRows rows={6} /></div>}>
-          <div className="page" key={location.pathname}>
+          <div className="page" key={`${location.pathname}|${platform}`}>
             <Outlet />
           </div>
         </Suspense>
       </main>
 
       <footer className="footer">
-        <span>SF TestHub {health ? `v${health.version}` : ''} · Salesforce API test portal</span>
+        <span>SF TestHub {health ? `v${health.version}` : ''} · Salesforce and ServiceNow test portal</span>
         <span className="keys" aria-label="Keyboard shortcuts">
           <span><kbd>Ctrl</kbd><kbd>K</kbd> search</span>
           <span><kbd>R</kbd> run tests</span>

@@ -106,6 +106,12 @@ def maybe_sweep():
         return "not due"
     report = sweep_all()
     try:
+        from backend import sn_instances
+        report.update(sn_instances.sweep_all())
+    except Exception as exc:
+        logger.exception("ServiceNow sweep failed")
+        report["ServiceNow"] = f"error: {exc}"
+    try:
         from backend import activity
         activity.prune()
     except Exception:
