@@ -105,6 +105,22 @@ def available_markers():
     return markers
 
 
+def repository_source(file):
+    """Code of a repository test file listed in the catalog (to copy it into
+    the browser editor). Only files under tests/ that the catalog knows."""
+    known = {t["file"] for t in collect()["tests"] if t.get("file") and not t.get("custom_id")}
+    if file not in known:
+        raise ValueError("Not a repository test file")
+    base = (PROJECT_ROOT / "tests").resolve()
+    path = (PROJECT_ROOT / file).resolve()
+    if base not in path.parents or path.suffix != ".py" or not path.is_file():
+        raise ValueError("Not a repository test file")
+    parts = Path(file).parts          # tests/api/<module>/<name>.py or tests/<module>/<name>.py
+    module = parts[2] if len(parts) > 3 and parts[1] == "api" else parts[1]
+    return {"file": file, "module": module, "filename": path.name,
+            "content": path.read_text(encoding="utf-8")}
+
+
 def collection_problem(stdout, stderr, limit=4000):
     """The part of pytest's output that explains why files did not load (its
     ERRORS section), not the list of tests that did load."""

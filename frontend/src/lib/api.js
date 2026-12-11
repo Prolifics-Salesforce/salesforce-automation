@@ -124,6 +124,7 @@ export const api = {
 
   customTests: () => request('/custom-tests'),
   customTest: id => request(`/custom-tests/${id}`),
+  testSource: file => request(`/tests/source?file=${encodeURIComponent(file)}`),
   analyseTest: content => request('/custom-tests/analyse', { method: 'POST', body: { content } }),
   createTest: body => request('/custom-tests', { method: 'POST', body }),
   updateTest: (id, body) => request(`/custom-tests/${id}`, { method: 'PUT', body }),

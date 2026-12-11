@@ -216,6 +216,15 @@ def get_config():
     }
 
 
+@protected.get("/tests/source")
+def repository_test_source(file: str):
+    """A repository test file's code, for "Copy & edit" in the browser editor."""
+    try:
+        return catalog.repository_source(file)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @protected.get("/tests")
 def list_tests(refresh: bool = False, window: int = 30):
     data = catalog.collect(force=refresh)

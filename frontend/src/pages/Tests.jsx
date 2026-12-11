@@ -211,8 +211,13 @@ export default function Tests() {
                         <td className="num">{formatSeconds(t.avg_duration_s)}</td>
                         <td className="num nowrap">
                           {canWrite && t.custom_id && (
-                            <Link className="btn sm ghost icon" to={`/tests/edit/${t.custom_id}`} aria-label={`Edit ${t.name}`} title="Edit test file" style={{ marginRight: 4 }}>
-                              <Pencil size={12} />
+                            <Link className="btn sm" to={`/tests/edit/${t.custom_id}`} aria-label={`Edit ${t.name}`} title="Open this test file in the editor" style={{ marginRight: 6 }}>
+                              <Pencil size={12} /> Edit
+                            </Link>
+                          )}
+                          {canWrite && !t.custom_id && t.file && (
+                            <Link className="btn sm" to={`/tests/new?from=${encodeURIComponent(t.file)}`} aria-label={`Copy and edit ${t.name}`} title="This test is in the code repository: open an editable copy of its file" style={{ marginRight: 6 }}>
+                              <Pencil size={12} /> Copy &amp; edit
                             </Link>
                           )}
                           <button

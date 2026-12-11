@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import {
   ChevronRight, CircleCheck, CircleX, FileUp, Loader, Lock, Play, Save, Trash2,
 } from 'lucide-react'
@@ -134,6 +134,9 @@ export default function TestEditor() {
   const canWrite = !!(session?.browser_tests && session?.can_manage)
   const catalog = useData(Q.tests())
   const existing = useData(editing ? Q.customTest(id) : ['custom-test:new', async () => null])
+  const [params] = useSearchParams()
+  const from = editing ? null : params.get('from')
+  const source = useData(from ? [`test-source:${from}`, () => api.testSource(from)] : ['test-source:none', async () => null])
 
   const [form, setForm] = useState(null)
   const [analysis, setAnalysis] = useState(null)
@@ -144,11 +147,22 @@ export default function TestEditor() {
   const fileRef = useRef(null)
 
   // Initialise the form once the data is available.
-  const loaded = editing ? existing.data : true
+  const loaded = editing ? existing.data : (!from || source.data || source.error)
   if (!form && loaded) {
-    setForm(editing
-      ? { module: existing.data.module, filename: existing.data.filename, description: existing.data.description || '', content: existing.data.content }
-      : { module: 'lead', filename: 'test_', description: '', content: TEMPLATE })
+    if (editing) {
+      setForm({ module: existing.data.module, filename: existing.data.filename, description: existing.data.description || '', content: existing.data.content })
+    } else if (source.data) {
+      // "Copy & edit" of a repository test: same code, a new file name
+      // (the repository file itself cannot be changed from the browser).
+      setForm({
+        module: source.data.module,
+        filename: source.data.filename.replace(/\.py$/, '_copy.py'),
+        description: `Copy of ${source.data.file}`,
+        content: source.data.content.replace(/\r\n/g, '\n'),
+      })
+    } else {
+      setForm({ module: 'lead', filename: 'test_', description: '', content: TEMPLATE })
+    }
   }
 
   const currentModule = form?.module

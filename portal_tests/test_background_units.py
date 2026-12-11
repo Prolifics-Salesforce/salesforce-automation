@@ -432,3 +432,15 @@ def test_load_errors_without_an_errors_section_keep_error_lines():
 
 def test_test_processes_know_the_project_folder():
     assert catalog_mod.child_env()["PORTAL_PROJECT_ROOT"] == str(catalog_mod.PROJECT_ROOT)
+
+
+def test_repository_source_serves_only_catalogued_test_files(monkeypatch):
+    monkeypatch.setattr(catalog_mod, "collect", lambda force=False: {"tests": [
+        {"file": "tests/api/lead/test_lead_crud.py", "custom_id": None},
+        {"file": "tests/api/metadata/test_mine.py", "custom_id": 9},
+    ]})
+    src = catalog_mod.repository_source("tests/api/lead/test_lead_crud.py")
+    assert (src["module"], src["filename"]) == ("lead", "test_lead_crud.py") and "def test_" in src["content"]
+    for bad in ("tests/api/metadata/test_mine.py", "backend/main.py", "tests/../.env", "tests/api/lead/../../../.env"):
+        with pytest.raises(ValueError):
+            catalog_mod.repository_source(bad)
