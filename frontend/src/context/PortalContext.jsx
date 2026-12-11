@@ -24,6 +24,7 @@ export function PortalProvider({ children }) {
   // browser), with live per-test progress.
   const [live, setLive] = useState(null)
   const liveIdRef = useRef(null)
+  const liveKindRef = useRef(null)
   const [dataVersion, setDataVersion] = useState(0)
   const [toasts, setToasts] = useState([])
   const [runDialog, setRunDialog] = useState({ open: false, preset: null })
@@ -81,18 +82,88 @@ export function PortalProvider({ children }) {
 
   const bumpData = useCallback(() => setDataVersion(v => v + 1), [])
 
+  const announceRun = useCallback((result) => {
+    const s = result.status
+    const failing = (result.failed || 0) + (result.errors_count || 0)
+    const title = s === 'no_tests' ? 'found no tests'
+      : s === 'passed' ? 'passed'
+      : s === 'aborted' ? 'was stopped'
+      : s === 'error' ? 'could not run'
+      : 'finished with failures'
+    const cov = result.coverage?.percent
+    notify({
+      tone: s === 'passed' ? 'success' : s === 'no_tests' || s === 'aborted' ? 'warning' : 'error',
+      title: `${result.id ? `Run #${result.id}` : 'Run'} ${title}`,
+      text: s === 'error' && result.errors
+        ? result.errors
+        : `${result.passed} passed · ${failing} failed · ${result.skipped} skipped${cov != null ? ` · ${cov}% coverage` : ''}`,
+      runId: result.id,
+      duration: 9000,
+    })
+  }, [notify])
+
   const pollLive = useCallback(async () => {
     try {
       const { run } = await api.activeRun()
       const previous = liveIdRef.current
+      const previousKind = liveKindRef.current
       liveIdRef.current = run?.id ?? null
+      liveKindRef.current = run?.kind ?? null
       setLive(run)
       // A run started elsewhere just finished: refresh every view.
-      if (previous && previous !== run?.id && !activeRunRef.current) setDataVersion(v => v + 1)
+      if (previous && previous !== run?.id && !activeRunRef.current) {
+        setDataVersion(v => v + 1)
+        // Apex runs finish in Salesforce, not in a request of ours: say how it went.
+        if (previousKind === 'apex') api.run(previous).then(announceRun).catch(() => {})
+      }
     } catch {
       // Keep the last known state; the next poll retries.
     }
-  }, [])
+  }, [announceRun])
+
+  /** Queue Apex tests in Salesforce; progress then arrives through pollLive. */
+  const startApexRun = useCallback(async (body) => {
+    if (activeRunRef.current || liveIdRef.current) return null
+    // Busy while Salesforce checks and queues the tests (a few seconds).
+    const pending = { label: 'Queuing Apex tests in Salesforce', startedAt: Date.now(), apex: true }
+    activeRunRef.current = pending
+    setActiveRun(pending)
+    try {
+      const run = await api.startApexRun(body)
+      liveIdRef.current = run.id
+      liveKindRef.current = 'apex'
+      setLive(run)
+      notify({
+        tone: 'info',
+        title: `Run #${run.id} queued in Salesforce`,
+        text: 'Salesforce runs the Apex tests; progress shows here, and the run keeps going if you leave.',
+        runId: run.id,
+      })
+      bumpData()
+      setTimeout(pollLive, 1500)
+      return run
+    } catch (error) {
+      notify({ tone: 'error', title: 'Could not start Apex tests', text: error.message, duration: 9000 })
+      return null
+    } finally {
+      activeRunRef.current = null
+      setActiveRun(null)
+    }
+  }, [bumpData, notify, pollLive])
+
+  const abortRun = useCallback(async (id) => {
+    try {
+      const out = await api.abortRun(id)
+      if (out.status !== 'aborted') {
+        notify({ tone: 'info', title: `Run #${id} finished before it could be stopped`, runId: id })
+      }
+    } catch (error) {
+      notify({ tone: 'error', title: 'Could not stop the run', text: error.message, duration: 9000 })
+    } finally {
+      await pollLive()
+      bumpData()
+    }
+  }, [bumpData, notify, pollLive])
 
   const watching = !!(activeRun || live)
   useEffect(() => {
@@ -113,14 +184,7 @@ export function PortalProvider({ children }) {
     setTimeout(pollLive, 700)
     try {
       const result = await api.createRun(selection)
-      const s = result.status
-      notify({
-        tone: s === 'passed' ? 'success' : s === 'no_tests' ? 'warning' : 'error',
-        title: `${result.id ? `Run #${result.id}` : 'Run'} ${s === 'no_tests' ? 'found no tests' : s === 'passed' ? 'passed' : 'finished with failures'}`,
-        text: `${result.passed} passed · ${result.failed + result.errors_count} failed · ${result.skipped} skipped`,
-        runId: result.id,
-        duration: 9000,
-      })
+      announceRun(result)
       if (result.db_error) {
         notify({ tone: 'warning', title: 'Run not saved', text: result.db_error })
       }
@@ -136,12 +200,12 @@ export function PortalProvider({ children }) {
       bumpData()
       refreshHealth()
     }
-  }, [bumpData, notify, refreshHealth, pollLive])
+  }, [bumpData, notify, refreshHealth, pollLive, announceRun])
 
   const value = useMemo(() => ({
     health, healthLoaded, refreshHealth,
     session, refreshSession, setSession,
-    activeRun, startRun, live,
+    activeRun, startRun, live, startApexRun, abortRun,
     dataVersion, bumpData,
     toasts, notify, dismissToast,
     runDialog,
@@ -150,7 +214,7 @@ export function PortalProvider({ children }) {
     theme, toggleTheme: () => setTheme(t => (t === 'dark' ? 'light' : 'dark')),
   }), [
     health, healthLoaded, refreshHealth, session, refreshSession, activeRun, live,
-    startRun, dataVersion, bumpData, toasts, notify, dismissToast, runDialog, theme,
+    startRun, startApexRun, abortRun, dataVersion, bumpData, toasts, notify, dismissToast, runDialog, theme,
   ])
 
   return <PortalContext.Provider value={value}>{children}</PortalContext.Provider>

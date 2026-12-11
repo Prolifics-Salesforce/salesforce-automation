@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from framework.clients.salesforce_client import SalesforceClient
+from framework.clients.salesforce_client import SalesforceClient, WritesBlocked
 from framework.services.metadata_service import MetadataService
 from framework.utilities.logger import get_logger
 from framework.utilities.records import RecordTracker, run_tag
@@ -16,6 +16,27 @@ AUTOMATION_CHILDREN = {
     "Lead": [("Lead_Stage_History__c", "Lead__c")],
     "Opportunity": [("Pursuit__c", "Opportunity__c")],
 }
+
+PRODUCTION_WRITES_OFF = (
+    "Production org: tests that create or change records are off. To run them, turn on "
+    "'Allow tests that create records' for this org in Settings (or set SF_ALLOW_PRODUCTION_WRITES=1)."
+)
+
+
+def is_production(sf_client):
+    """A live production org: not a sandbox and not a Developer Edition org."""
+    org = sf_client.query("SELECT OrganizationType, IsSandbox FROM Organization")[0]
+    return not org["IsSandbox"] and org["OrganizationType"] != "Developer Edition"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """A test stopped by the production guard is reported as skipped, with the reason."""
+    outcome = yield
+    if call.excinfo is not None and call.excinfo.errisinstance(WritesBlocked):
+        report = outcome.get_result()
+        report.outcome = "skipped"
+        report.longrepr = (str(item.path), item.location[1] or 0, f"Skipped: {call.excinfo.value}")
 
 
 @pytest.fixture(scope="session")
@@ -36,6 +57,9 @@ def sf_client():
     try:
         client.connect()
         logger.info("Shared Salesforce API client is ready")
+        if os.getenv("SF_ALLOW_PRODUCTION_WRITES") != "1" and is_production(client):
+            logger.info("Production org: requests that change data are blocked")
+            client.block_writes(PRODUCTION_WRITES_OFF)
         yield client
     finally:
         client.close()

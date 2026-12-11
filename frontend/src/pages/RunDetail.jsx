@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import {
-  ChevronLeft, ChevronRight, Copy, Download, FileCode, ListChecks, RotateCcw,
-  Search, SearchX, Terminal,
+  Braces, ChevronLeft, ChevronRight, Copy, Download, FileCode, ListChecks, RotateCcw,
+  Search, SearchX, ShieldAlert, Square, Terminal,
 } from 'lucide-react'
 import { useData, usePortal } from '../context/PortalContext'
 import { api } from '../lib/api'
@@ -15,6 +15,7 @@ import {
 import { groupFailures } from '../lib/failures'
 import StatusBadge from '../components/StatusBadge'
 import { LivePanel } from '../components/LiveRun'
+import { CoverageBar, CoverageTable, CoverageVerdict } from '../components/Coverage'
 import { Alert, Card, CountUp, EmptyState, ResultBar, Segmented, SkeletonRows, Tabs } from '../components/ui'
 
 const OUTCOME_FILTERS = ['all', 'failed', 'error', 'skipped', 'passed']
@@ -41,7 +42,8 @@ function ChangeColumn({ label, items, tone, onPick }) {
 export default function RunDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
-  const { openRunDialog, activeRun, notify } = usePortal()
+  const { openRunDialog, activeRun, live, notify, startApexRun, abortRun } = usePortal()
+  const [stopping, setStopping] = useState(false)
   const run = useData(Q.run(id))
   const catalog = useData(Q.tests())
   const moduleName = key => catalog.data?.modules?.find(m => m.key === key)?.label || key
@@ -111,7 +113,37 @@ export default function RunDetail() {
     })
   }
 
+  const isApex = r?.kind === 'apex'
+
+  // Apex: the classes chosen for the run, by name, to re-run some of them.
+  function apexRerun(failedOnly) {
+    const sel = r.selection || {}
+    const body = { connection_id: sel.connection_id || null }
+    if (!failedOnly) {
+      if (sel.run_local_tests) return startApexRun({ ...body, run_local_tests: true })
+      return startApexRun({ ...body, tests: (sel.tests || []).map(t => ({ class_id: t.class_id, methods: t.methods || [] })) })
+    }
+    const ids = Object.fromEntries((sel.tests || []).map(t => [t.class_name, t.class_id]))
+    const byClass = {}
+    failedTests.forEach(t => {
+      if (!ids[t.file]) return
+      const whole = t.name === '(class)' || t.name.endsWith('(test setup)')
+      const entry = byClass[t.file] || (byClass[t.file] = { class_id: ids[t.file], methods: [] })
+      if (whole) entry.whole = true; else entry.methods.push(t.name)
+    })
+    const tests = Object.values(byClass).map(e => ({ class_id: e.class_id, methods: e.whole ? [] : e.methods }))
+    return startApexRun({ ...body, tests })
+  }
+
+  async function stop() {
+    setStopping(true)
+    await abortRun(r.id)
+    setStopping(false)
+    reload()
+  }
+
   function rerun() {
+    if (isApex) return apexRerun(false)
     const sel = r.selection || {}
     if (sel.nodeids?.length) {
       openRunDialog({ mode: 'tests', nodeids: sel.nodeids, marker: sel.marker || '', label: r.scope_label, connectionId: sel.connection_id })
@@ -164,6 +196,9 @@ export default function RunDetail() {
 
   const isRunning = r.status === 'running'
   const failures = r.failed + r.errors_count
+  const busy = !!(activeRun || live)
+  const productionSkips = tests.filter(t => t.outcome === 'skipped' && (t.message || '').includes('Production org')).length
+  const cov = r.coverage
 
   return (
     <>
@@ -186,16 +221,23 @@ export default function RunDetail() {
           <button className="btn icon" disabled={!nextId} onClick={() => navigate(`/runs/${nextId}`)} aria-label="Next run" title="Next run (→)">
             <ChevronRight size={16} />
           </button>
-          {failedIds.length > 0 && (
+          {isRunning && isApex && (
+            <button className="btn danger" onClick={stop} disabled={stopping} title="Stop the Apex classes that have not finished">
+              <Square size={13} /> {stopping ? 'Stopping…' : 'Abort'}
+            </button>
+          )}
+          {failedIds.length > 0 && !isRunning && (
             <button
               className="btn"
-              disabled={!!activeRun}
-              onClick={() => openRunDialog({ mode: 'tests', nodeids: failedIds, label: `Re-run ${plural(failedIds.length, 'failed test')} of #${r.id}`, connectionId: r.selection?.connection_id })}
+              disabled={busy}
+              onClick={() => (isApex
+                ? apexRerun(true)
+                : openRunDialog({ mode: 'tests', nodeids: failedIds, label: `Re-run ${plural(failedIds.length, 'failed test')} of #${r.id}`, connectionId: r.selection?.connection_id }))}
             >
               <RotateCcw size={14} /> Re-run failed
             </button>
           )}
-          <button className="btn primary" disabled={!!activeRun || isRunning} onClick={rerun}>
+          <button className="btn primary" disabled={busy || isRunning} onClick={rerun}>
             <RotateCcw size={14} /> Re-run
           </button>
         </div>
@@ -207,6 +249,14 @@ export default function RunDetail() {
         </section>
       )}
       {r.status === 'aborted' && <Alert tone="warning">{r.errors || 'This run did not finish.'}</Alert>}
+      {r.status === 'error' && r.errors && <Alert tone="danger">{r.errors}</Alert>}
+      {productionSkips > 0 && (
+        <Alert tone="warning" icon={ShieldAlert}>
+          <strong>{plural(productionSkips, 'test')} skipped because {r.connection_name || 'the org'} is a production org.</strong>{' '}
+          Tests that create or change records only run there when “Allow tests that create records” is on for the org
+          in <Link className="link" to="/settings">Settings</Link>.
+        </Alert>
+      )}
 
       <Card className="mb" flush>
         <dl className="meta-list">
@@ -222,9 +272,46 @@ export default function RunDetail() {
           <div><dt>Duration</dt><dd>{isRunning ? '…' : formatDuration(r.duration_ms)}</dd></div>
           <div><dt>Finished</dt><dd>{formatDateTime(r.finished_at)}</dd></div>
           <div><dt>Org · environment</dt><dd>{r.connection_name || 'Default'} · <span style={{ textTransform: 'uppercase' }}>{r.environment || '—'}</span></dd></div>
-          <div><dt>Trigger · exit code</dt><dd>{r.trigger || 'Portal'} · <span className="mono">{r.return_code ?? '—'}</span></dd></div>
+          <div>
+            <dt>{isApex ? 'Trigger · Salesforce job' : 'Trigger · exit code'}</dt>
+            <dd>{r.trigger || 'Portal'} · <span className="mono">{isApex ? (r.external_id || '—') : (r.return_code ?? '—')}</span></dd>
+          </div>
         </dl>
       </Card>
+
+      {isApex && !isRunning && (
+        <Card
+          className="mb"
+          flush
+          title="Code coverage"
+          sub={cov?.total
+            ? `Lines of Apex run by this run’s test classes · org-wide coverage now ${cov.org_wide ?? '—'}%`
+            : 'Coverage for the classes and triggers these tests ran'}
+          actions={cov?.percent != null ? <CoverageVerdict percent={cov.percent} threshold={cov.threshold} /> : null}
+        >
+          {!r.coverage_classes?.length ? (
+            <EmptyState icon={Braces} title="No coverage recorded">
+              {r.status === 'aborted' ? 'The run was stopped before Salesforce recorded coverage.' : 'These tests did not run any of the org’s own Apex classes or triggers.'}
+            </EmptyState>
+          ) : (
+            <>
+              <div className="cov-summary">
+                <div>
+                  <div className="k">Covered by this run</div>
+                  <div className="v">{cov.percent}%<small> · {cov.covered} of {cov.total} lines</small></div>
+                </div>
+                <CoverageBar percent={cov.percent} threshold={cov.threshold} label="Coverage of this run" large />
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  {cov.below_threshold
+                    ? `${plural(cov.below_threshold, 'class or trigger', 'classes or triggers')} below ${cov.threshold}%. Open a row to see its uncovered lines.`
+                    : `Every class and trigger these tests reached is at ${cov.threshold}% or more.`}
+                </div>
+              </div>
+              <CoverageTable classes={r.coverage_classes} threshold={cov.threshold} />
+            </>
+          )}
+        </Card>
+      )}
 
       {r.changes && (
         <Card
@@ -313,8 +400,8 @@ export default function RunDetail() {
                   <thead>
                     <tr>
                       <th style={{ width: 44 }}><span className="sr-only">Expand</span></th>
-                      <th>Test</th>
-                      <th>Module</th>
+                      <th style={{ minWidth: 220 }}>Test</th>
+                      <th>{isApex ? 'Apex class' : 'Module'}</th>
                       <th>Outcome</th>
                       <th className="num">Duration</th>
                     </tr>
@@ -340,10 +427,10 @@ export default function RunDetail() {
                             </td>
                             <td>
                               <div className="test-name">{t.name}</div>
-                              <div className="test-file">{t.file}</div>
+                              {!isApex && <div className="test-file">{t.file}</div>}
                               {!open && t.message && t.outcome !== 'passed' && <div className="failure-message">{t.message}</div>}
                             </td>
-                            <td className="nowrap">{moduleName(t.module)}</td>
+                            <td className="nowrap">{isApex ? t.file : moduleName(t.module)}</td>
                             <td><StatusBadge status={t.outcome} kind="test" /></td>
                             <td className="num">{formatSeconds(t.duration_s)}</td>
                           </tr>
@@ -355,7 +442,7 @@ export default function RunDetail() {
                                   {t.message && <div className="failure-message" style={{ marginBottom: 10 }}>{t.message}</div>}
                                   {t.details
                                     ? <pre className="code-block">{t.details}</pre>
-                                    : <div className="muted" style={{ fontSize: 12 }}>No traceback recorded.</div>}
+                                    : <div className="muted" style={{ fontSize: 12 }}>{isApex ? 'No stack trace recorded.' : 'No traceback recorded.'}</div>}
                                 </div>
                               </td>
                             </tr>

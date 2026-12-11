@@ -51,7 +51,7 @@ export function Legend({ items }) {
  * the right), hover column, dimming of other bars, gliding tooltip, click to
  * open the run.
  */
-function RunBars({ runs, max, tickFormat, ariaLabel, renderBar, renderTooltip }) {
+function RunBars({ runs, max, tickFormat, ariaLabel, renderBar, renderTooltip, reference }) {
   const [ref, width] = useWidth()
   const [hover, setHover] = useState(null)
   const navigate = useNavigate()
@@ -82,6 +82,12 @@ function RunBars({ runs, max, tickFormat, ariaLabel, renderBar, renderTooltip })
               <text className="tick" x={PAD.left - 10} y={y(t) + 4} textAnchor="end">{tickFormat(Number(t.toFixed(2)))}</text>
             </g>
           ))}
+          {reference && (
+            <g aria-hidden="true">
+              <line className="ref-line" x1={PAD.left} x2={width - PAD.right} y1={y(reference.value)} y2={y(reference.value)} />
+              <text className="ref-label" x={PAD.left - 10} y={y(reference.value) + 4} textAnchor="end">{reference.label}</text>
+            </g>
+          )}
           {runs.map((r, i) => {
             const cx = PAD.left + (i + offset) * slotW + slotW / 2
             const showLabel = i % labelEvery === 0 || i === runs.length - 1
@@ -177,6 +183,36 @@ export function DurationChart({ runs }) {
             <b>{formatDuration(r.duration_ms)}</b>
           </div>
           <div className="tt-row"><span>Tests</span><b>{r.total}</b></div>
+        </>
+      )}
+    />
+  )
+}
+
+/** Single-series bars: Apex code coverage reached by each run, with the 75% deployment line. */
+export function CoverageChart({ runs, threshold = 75 }) {
+  return (
+    <RunBars
+      runs={runs}
+      max={100}
+      tickFormat={t => `${t}%`}
+      ariaLabel={`Apex code coverage per run, newest on the right; ${threshold}% is needed to deploy`}
+      reference={{ value: threshold, label: `${threshold}%` }}
+      renderBar={(r, x, w, y) => {
+        const v = r.coverage?.percent
+        if (v == null) return <rect x={x} y={y(0) - 2} width={w} height={2} fill="var(--axis)" />
+        return <path d={barPath(x, y(v), w, y(0) - y(v), 4)} fill="var(--accent)" />
+      }}
+      renderTooltip={r => (
+        <>
+          <div className="tt-title">Run #{r.id} · {RUN_STATUS[r.status]?.label || r.status}</div>
+          <div className="tt-sub">{formatDateTime(r.started_at)} · {(r.scope_label || '').replace(/^Apex · /, '')}</div>
+          <div className="tt-row">
+            <span><i style={{ background: 'var(--accent)' }} />Coverage of the run</span>
+            <b>{r.coverage?.percent != null ? `${r.coverage.percent}%` : '—'}</b>
+          </div>
+          <div className="tt-row"><span>Org-wide after it</span><b>{r.coverage?.org_wide != null ? `${r.coverage.org_wide}%` : '—'}</b></div>
+          <div className="tt-row"><span>Tests passed</span><b>{r.passed} / {r.total}</b></div>
         </>
       )}
     />

@@ -1,15 +1,17 @@
 # Salesforce Test Automation Framework
 
 A modular Salesforce API test automation framework (Python + Pytest) with a
-web dashboard (React) to run the suite and keep a history of every run.
+web dashboard (React) to run the suite and keep a history of every run. It
+also runs each org's own **Apex tests** and tracks their results and code
+coverage.
 
 **Live:** https://salesforce-automation-omega.vercel.app
 (API docs: https://salesforce-automation-omega.vercel.app/api/docs)
 
 ## Technology Stack
 
-- Python 3.12, Pytest, Requests, Allure reporting
-- Salesforce REST API with OAuth 2.0 Client Credentials flow
+- Python 3.12, Pytest, Requests
+- Salesforce REST and Tooling APIs with OAuth 2.0 Client Credentials flow
 - FastAPI backend, React (Vite) dashboard
 - Postgres (Neon) for run history
 - Hosted on Vercel (dashboard as static site, API as a Python function)
@@ -54,6 +56,7 @@ field) run where that setup exists and skip, with the reason, elsewhere.
 
 | Module | Tests | Covers |
 |---|---|---|
+| Apex | 15 | The test user may run Apex; test classes and methods are listed (`@TestSetup` excluded); running a class reports every method; results match Salesforce's own run record; coverage per class and trigger; org-wide coverage; running chosen methods only; abort; unknown, malformed and empty choices refused; a failing test shows its message and line (temporary class, Developer Edition orgs and sandboxes only, deleted afterwards) |
 | Authentication | 6 | Token issue, wrong secret, missing / forged token, API version, daily API limit |
 | Lead | 26 | CRUD, SOQL, required fields, invalid email, unknown field, the org's status setup and default, every status settable or guarded, conversion to account / contact / opportunity, converted lead is read-only, a stage gate per status, stage history and follow-up task automation |
 | Account | 8 | CRUD, child contacts query, cascade delete, bulk create/delete of 25, all-or-none rollback |
@@ -87,6 +90,41 @@ twice: duplicate `Lead_Stage_History__c` rows and duplicate follow-up tasks
 fails until it is fixed in the org (likely LeadTrigger re-running in the same
 transaction; a static "already ran" guard in the handlers fixes it).
 
+## Apex testing
+
+The **Apex** page lists the org's own Apex test classes (not those of
+installed packages) with each method's last result, history and pass rate,
+and every Apex class and trigger with its code coverage against
+Salesforce's **75%** deployment minimum.
+
+- Run a method, a class, a selection, or **all local tests**. Salesforce
+  runs them (through the Tooling API, `runTestsAsynchronous`); the portal
+  follows the job, shows progress live (per class and per method), and
+  saves the results when it finishes. A run can last longer than the
+  5-minute limit of a portal request: it keeps going in Salesforce and the
+  portal catches up whenever someone has the site open.
+- Each Apex run page shows Salesforce's message and stack trace for every
+  failure, failure groups, what changed since the previous Apex run, the
+  coverage the run reached per class and trigger (open a row to see the
+  uncovered line numbers), re-run / re-run failed, **Abort**, and JUnit /
+  CSV / JSON export.
+- The overview has an Apex section: coverage per run and the latest run.
+- Apex tests roll back everything they do, so they are safe on production.
+- The org's integration user needs the **Author Apex** permission (give it
+  through a permission set). **Settings** shows, per org, whether it has it.
+- One run at a time: an Apex run and an API test run never overlap.
+
+## Production orgs
+
+The portal recognises production orgs (not a sandbox and not a Developer
+Edition org). On those, **tests that create, change or delete records are
+skipped** with the reason, so nothing is written to live data by accident;
+read-only tests and Apex tests still run. To run everything on a
+production org, an admin turns on **Allow tests that create records** for
+that org in Settings (for the server-environment org: set
+`SF_ALLOW_PRODUCTION_WRITES=1`). Pressing **Test** on an org in Settings
+records its edition and production status.
+
 ## 2. Salesforce Orgs and Environment Variables
 
 **Recommended: add orgs in the portal.** Open **Settings → Salesforce orgs →
@@ -114,6 +152,9 @@ Copy `.env.example` to `.env` and fill it in. Never commit `.env`.
 | `CORS_ORIGINS` | No | Only if dashboard and API are on different sites |
 | `SETTINGS_KEY` | Recommended (set on Vercel) | Encryption key for org secrets in the database |
 | `ALLOW_BROWSER_TESTS` | No (`1` on Vercel) | Lets the portal write and upload tests |
+| `PORTAL_PASSWORD` | Recommended | Everyone must sign in with it to use the portal |
+| `ADMIN_PASSWORD` | Recommended | Sign-in for managing orgs and browser-written tests |
+| `SF_ALLOW_PRODUCTION_WRITES` | No | `1` lets record-creating tests run when the `SF_*` org is production |
 
 `SF_USERNAME` and `SF_PRIVATE_KEY_PATH` are not used by the current login
 method. The dashboard has its own optional `frontend/.env` (see
@@ -177,9 +218,12 @@ hosted database locally, add its URL to `.env`
 - **Run scopes** - full suite, selected modules, selected tests, optionally
   filtered by a pytest marker (`@smoke`, `@regression`, ...). Only one run
   executes at a time
+- **Apex** - see "Apex testing" above
 - **Settings** - several named Salesforce orgs (add, edit, test the
-  connection, set a default), encrypted secrets, access, database and
-  runtime status, and a step-by-step guide for creating the Salesforce app
+  connection, set a default), each org's edition, production status and
+  Apex permission, the production write switch, encrypted secrets, access,
+  database and runtime status, and a step-by-step guide for creating the
+  Salesforce app
 - **Org picker** - each run targets the chosen org; history shows the org
 - **Write tests in the browser** - Test cases → New test: code editor with
   live syntax check, ready-made snippets and `.py` upload. Saved in the
@@ -187,14 +231,14 @@ hosted database locally, add its URL to `.env`
   `ALLOW_BROWSER_TESTS=1` (set on Vercel); tests can also be added to the
   repository (`tests/api/<module>/test_*.py`)
 - **Command menu** (`Ctrl K` or `/`): jump to pages, runs and tests, start
-  module runs, switch theme. Shortcuts: `R` run tests, `G` then `D`/`R`/`T`/`E`
+  module runs, switch theme. Shortcuts: `R` run tests, `G` then `D`/`R`/`T`/`A`/`E`
   to change page, `←`/`→` between runs on a run page
 - Instant navigation: pages are code-split, and links prefetch their page
   and data on hover; data is cached and refreshed in the background
 - Light and dark themes (solid colors), motion that respects the OS
   "reduce motion" setting, keyboard accessible, bottom tab bar on phones
-- No passwords: anyone with the link can view, run tests, manage orgs and
-  write tests
+- Sign-in: with `PORTAL_PASSWORD` set, everyone signs in; with
+  `ADMIN_PASSWORD`, only admins manage orgs and write tests
 
 ## 5. API
 
@@ -211,13 +255,17 @@ Interactive docs: `/api/docs`
 | POST, PUT, DELETE | `/api/connections[/{id}]` | Add, edit, delete orgs |
 | POST | `/api/connections/{id}/check` | Test a saved org's sign-in |
 | POST | `/api/connections/check` | Test unsaved values |
-| GET | `/api/runs?limit&offset&status` | Run history |
-| GET | `/api/runs/{id}` | One run with per-test results and output |
+| GET | `/api/runs?limit&offset&status&kind` | Run history (`kind`: `pytest` or `apex`) |
+| GET | `/api/runs/{id}` | One run with per-test results, output and (Apex) coverage |
+| POST | `/api/runs/{id}/abort` | Stop a running Apex run, keeping what finished |
+| GET | `/api/apex?connection_id&refresh` | The org's Apex test classes and methods, code coverage, permission |
+| POST | `/api/apex/runs` | Start Apex tests: `{"connection_id": "3", "tests": [{"class_id": "01p...", "methods": []}]}` or `{"run_local_tests": true}` |
 | GET | `/api/runs/{id}/junit.xml` | JUnit XML export for CI tools |
-| GET | `/api/stats?window=30` | Dashboard aggregates and trend |
+| GET | `/api/stats?window=30&kind=pytest` | Dashboard aggregates and trend (`kind=apex` for Apex runs) |
 
-Runs are stored in `test_runs` and `test_results`; tables and later column
-additions are created automatically on first use.
+Runs are stored in `test_runs` and `test_results`, Apex coverage in
+`apex_coverage`; tables and later column additions are created
+automatically on first use.
 
 ## 6. Deploy (Vercel)
 
@@ -242,9 +290,14 @@ its own preview link. GitHub is the source of truth; avoid deploying
 from a local folder with `vercel deploy --prod`, or the live site will run
 code that is not on GitHub.
 
-**Limits:** a dashboard run must finish within the 300-second Vercel
-function limit (`vercel.json`). For longer suites, run pytest from the
-command line or CI.
+**Sign-in:** set `PORTAL_PASSWORD` and `ADMIN_PASSWORD` in Vercel
+(Settings → Environment Variables, Production; mark them Sensitive), then
+redeploy. Without them the portal is open to anyone with the link.
+
+**Limits:** an API test run must finish within the 300-second Vercel
+function limit (`vercel.json`); for longer suites, run pytest from the
+command line or CI. Apex runs are executed by Salesforce and have no such
+limit (the portal stops following one after two hours).
 
 ## Security
 
@@ -252,14 +305,16 @@ command line or CI.
   and are write-only: the API never returns them.
 - Login URLs must be `https://*.salesforce.com`, so the server only ever
   sends credentials to Salesforce.
-- Browser-written tests run as Python on the server, and with no passwords
-  anyone with the link can write one. Test processes get the selected org's
+- Browser-written tests run as Python on the server: set `ADMIN_PASSWORD`
+  so only admins can write them. Test processes get the selected org's
   credentials but not the database URL or other server secrets (AWS keys,
   tokens, passwords). To turn the editor off, remove `ALLOW_BROWSER_TESTS`
   on Vercel and redeploy.
 
 - Never commit `.env`, `.env.local`, Salesforce credentials, access tokens
   or private keys (all are in `.gitignore` and `.vercelignore`).
-- The portal has no passwords: anyone with the URL can view run history,
-  run tests and add, edit or delete orgs (secrets can't be read back).
-  Share the link only with your team and prefer a sandbox org.
+- Until `PORTAL_PASSWORD` / `ADMIN_PASSWORD` are set, anyone with the URL
+  can view run history, run tests and add, edit or delete orgs (secrets
+  can't be read back). Set both, and prefer a sandbox org.
+- On production orgs, tests that write records are skipped unless an admin
+  allows them for that org.

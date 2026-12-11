@@ -52,7 +52,8 @@ export function peekQuery(key) {
 
 /** Query definitions: [key, fetcher]. */
 export const Q = {
-  stats: (window = 30) => [`stats:${window}`, () => api.stats(window)],
+  stats: (window = 30, kind = 'pytest') => [`stats:${kind}:${window}`, () => api.stats(window, kind)],
+  apex: connectionId => [`apex:${connectionId || ''}`, () => api.apex({ connectionId })],
   tests: () => ['tests', () => api.tests()],
   runs: params => [`runs:${JSON.stringify(params)}`, () => api.runs(params)],
   run: id => [`run:${id}`, () => api.run(id)],

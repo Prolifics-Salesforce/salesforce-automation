@@ -66,17 +66,27 @@ export const api = {
   login: password => request('/auth/login', { method: 'POST', body: { password } }),
   logout: () => request('/auth/logout', { method: 'POST' }),
   config: () => request('/config'),
-  stats: (window = 30) => request(`/stats?window=${window}`),
+  stats: (window = 30, kind = 'pytest') => request(`/stats?window=${window}&kind=${kind}`),
   tests: ({ refresh = false } = {}) => request(`/tests${refresh ? '?refresh=true' : ''}`).then(cleanCatalog),
-  runs: ({ limit = 20, offset = 0, status } = {}) => {
+  runs: ({ limit = 20, offset = 0, status, kind } = {}) => {
     const q = new URLSearchParams({ limit, offset })
     if (status) q.set('status', status)
+    if (kind) q.set('kind', kind)
     return request(`/runs?${q}`)
   },
   run: id => request(`/runs/${id}`).then(cleanRun),
   createRun: selection => request('/runs', { method: 'POST', body: selection }),
   activeRun: () => request('/runs/active'),
   junitUrl: id => `${BASE}/runs/${id}/junit.xml`,
+  abortRun: id => request(`/runs/${id}/abort`, { method: 'POST' }),
+
+  apex: ({ connectionId, refresh = false } = {}) => {
+    const q = new URLSearchParams()
+    if (connectionId) q.set('connection_id', connectionId)
+    if (refresh) q.set('refresh', 'true')
+    return request(`/apex?${q}`)
+  },
+  startApexRun: body => request('/apex/runs', { method: 'POST', body }),
 
   connections: () => request('/connections'),
   createConnection: body => request('/connections', { method: 'POST', body }),

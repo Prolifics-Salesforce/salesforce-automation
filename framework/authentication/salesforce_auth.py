@@ -11,12 +11,14 @@ logger = get_logger(__name__)
 
 class SalesforceAuth:
 
-    def __init__(self):
+    def __init__(self, client_id=None, client_secret=None, login_url=None):
+        """Credentials default to SF_CLIENT_ID / SF_CLIENT_SECRET / SF_LOGIN_URL;
+        the portal passes a saved org's credentials explicitly."""
 
-        self.client_id = os.getenv("SF_CLIENT_ID")
-        self.client_secret = os.getenv("SF_CLIENT_SECRET")
+        self.client_id = client_id or os.getenv("SF_CLIENT_ID")
+        self.client_secret = client_secret or os.getenv("SF_CLIENT_SECRET")
 
-        self.login_url = settings.login_url.rstrip("/")
+        self.login_url = (login_url or settings.login_url).rstrip("/")
 
         self.access_token = None
         self.instance_url = None

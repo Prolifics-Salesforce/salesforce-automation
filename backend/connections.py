@@ -86,6 +86,8 @@ def validate(data, partial=False):
         out["environment"] = env.lower() or None
     if "is_default" in data:
         out["is_default"] = bool(data["is_default"])
+    if "allow_writes" in data:
+        out["allow_writes"] = bool(data["allow_writes"])
     return out
 
 
@@ -112,6 +114,12 @@ def _public(row):
         "last_check_message": row["last_check_message"],
         "updated_at": row["updated_at"].isoformat() if row["updated_at"] else None,
         "editable": True,
+        # Edition as Salesforce reports it on the last check; production orgs
+        # only run tests that create records when allow_writes is on.
+        "org_type": row.get("org_type"),
+        "is_production": row.get("is_production"),
+        "allow_writes": bool(row.get("allow_writes")),
+        "can_run_apex": row.get("can_run_apex"),
     }
 
 
@@ -135,6 +143,10 @@ def env_connection():
         "last_check_message": None,
         "updated_at": None,
         "editable": False,
+        "org_type": None,
+        "is_production": None,
+        "allow_writes": os.getenv("SF_ALLOW_PRODUCTION_WRITES") == "1",
+        "can_run_apex": None,
     }
 
 
@@ -222,6 +234,7 @@ def _credentials(row):
         "client_id": row["client_id"],
         "client_secret": secret,
         "environment": row["environment"],
+        "allow_writes": bool(row.get("allow_writes")),
     }
 
 
@@ -237,6 +250,7 @@ def _env_credentials():
         "client_id": os.environ["SF_CLIENT_ID"],
         "client_secret": os.environ["SF_CLIENT_SECRET"],
         "environment": env["environment"],
+        "allow_writes": env["allow_writes"],
     }
 
 
@@ -252,6 +266,9 @@ def run_env(creds):
     }
     if creds.get("environment"):
         env["SF_ENV"] = creds["environment"]
+    # Tests detect a production org themselves and then refuse to create or
+    # change records unless the org allows it (conftest.py).
+    env["SF_ALLOW_PRODUCTION_WRITES"] = "1" if creds.get("allow_writes") else "0"
     return env
 
 
@@ -299,7 +316,7 @@ def update(conn_id, data):
     if not _row(conn_id):
         raise ConnectionError_("Unknown Salesforce connection")
     sets, params = [], []
-    for field in ("name", "login_url", "api_version", "client_id", "environment"):
+    for field in ("name", "login_url", "api_version", "client_id", "environment", "allow_writes"):
         if field in clean:
             sets.append(f"{field} = %s")
             params.append(clean[field])
@@ -401,13 +418,31 @@ def check(login_url, api_version, client_id, client_secret):
 
     record = (org.json().get("records") or [{}])[0]
     kind = "Sandbox" if record.get("IsSandbox") else record.get("OrganizationType") or "Org"
+    production = not record.get("IsSandbox") and record.get("OrganizationType") != "Developer Edition"
+    can_run_apex = _author_apex(instance, api_version, data["access_token"])
     return {
         "ok": True,
-        "message": f"Connected to {record.get('Name', 'org')} ({kind}) in {latency} ms",
+        "message": f"Connected to {record.get('Name', 'org')} ({kind}{', production' if production else ''}) in {latency} ms",
         "org_name": record.get("Name"),
         "org_type": kind,
+        "is_production": production,
+        "can_run_apex": can_run_apex,
         "latency_ms": latency,
     }
+
+
+def _author_apex(instance, api_version, token):
+    """Whether the signed-in user may run Apex tests (Author Apex); None if unknown."""
+    try:
+        r = requests.get(
+            f"{instance}/services/data/{api_version}/query",
+            params={"q": "SELECT PermissionsAuthorApex FROM UserPermissionAccess"},
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=CHECK_TIMEOUT,
+        )
+        return bool(r.json()["records"][0]["PermissionsAuthorApex"]) if r.status_code == 200 else None
+    except (requests.RequestException, ValueError, KeyError, IndexError):
+        return None
 
 
 def check_saved(conn_id):
@@ -418,10 +453,13 @@ def check_saved(conn_id):
             conn.execute(
                 """
                 UPDATE sf_connections SET last_check_at = now(), last_check_ok = %s,
-                    last_check_message = %s, org_name = COALESCE(%s, org_name)
+                    last_check_message = %s, org_name = COALESCE(%s, org_name),
+                    org_type = COALESCE(%s, org_type), is_production = COALESCE(%s, is_production),
+                    can_run_apex = COALESCE(%s, can_run_apex)
                 WHERE id = %s
                 """,
-                (result["ok"], result["message"], result.get("org_name"), creds["db_id"]),
+                (result["ok"], result["message"], result.get("org_name"), result.get("org_type"),
+                 result.get("is_production"), result.get("can_run_apex"), creds["db_id"]),
             )
     return result
 

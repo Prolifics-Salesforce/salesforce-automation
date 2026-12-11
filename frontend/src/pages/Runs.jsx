@@ -15,14 +15,21 @@ const FILTERS = [
   { value: 'running', label: 'Running' },
 ]
 
+const KINDS = [
+  { value: '', label: 'All runs' },
+  { value: 'pytest', label: 'API tests' },
+  { value: 'apex', label: 'Apex tests' },
+]
+
 export default function Runs() {
-  const { openRunDialog, activeRun, health } = usePortal()
+  const { openRunDialog, activeRun, live, health } = usePortal()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const status = params.get('status') || ''
+  const kind = params.get('kind') || ''
   const page = Math.max(1, Number(params.get('page')) || 1)
 
-  const runs = useData(runsQuery(status, page))
+  const runs = useData(runsQuery(status, page, kind))
   const { reload } = runs
 
   // Keep the list fresh while any run is in progress (here or elsewhere).
@@ -55,7 +62,7 @@ export default function Runs() {
           <button className="btn" onClick={() => reload()} disabled={runs.fetching}>
             <RefreshCw size={14} className={runs.fetching ? 'spin' : undefined} /> Refresh
           </button>
-          <button className="btn primary" onClick={() => openRunDialog()} disabled={!!activeRun || !health}>
+          <button className="btn primary" onClick={() => openRunDialog()} disabled={!!(activeRun || live) || !health}>
             <Play size={14} /> Run tests
           </button>
         </div>
@@ -69,14 +76,17 @@ export default function Runs() {
       <Card flush>
         <div className="toolbar">
           <Segmented label="Filter by status" options={FILTERS} value={status} onChange={v => update({ status: v, page: null })} />
+          <select className="select" value={kind} onChange={e => update({ kind: e.target.value, page: null })} aria-label="Filter by kind of run">
+            {KINDS.map(k => <option key={k.value} value={k.value}>{k.label}</option>)}
+          </select>
           <div className="grow" />
           <span className="muted" style={{ fontSize: 13 }}>{data ? `${total} run${total === 1 ? '' : 's'}` : ''}</span>
         </div>
 
         {runs.loading ? <SkeletonRows rows={6} />
           : !data?.runs?.length ? (
-            <EmptyState icon={History} title={status ? 'No runs with this status' : 'No runs yet'}>
-              {status ? 'Try another filter.' : 'Start a run to see it here.'}
+            <EmptyState icon={History} title={status || kind ? 'No runs match these filters' : 'No runs yet'}>
+              {status || kind ? 'Try another filter.' : 'Start a run to see it here.'}
             </EmptyState>
           ) : (
             <div className="table-wrap">
@@ -106,7 +116,11 @@ export default function Runs() {
                       <td><Link className="run-id" to={`/runs/${r.id}`} onClick={e => e.stopPropagation()}>#{r.id}</Link></td>
                       <td><StatusBadge status={r.status} /></td>
                       <td>
-                        <div style={{ fontWeight: 500 }}>{r.scope_label || 'Full suite'}</div>
+                        <div style={{ fontWeight: 500 }}>
+                          {r.kind === 'apex' && <span className="tag kind-tag" style={{ marginRight: 6 }}>Apex</span>}
+                          {r.kind === 'apex' ? (r.scope_label || '').replace(/^Apex · /, '') : r.scope_label || 'Full suite'}
+                          {r.kind === 'apex' && r.coverage?.percent != null && <span className="muted" style={{ fontWeight: 400 }}> · {r.coverage.percent}% coverage</span>}
+                        </div>
                         <div className="muted" style={{ fontSize: 12 }}>{r.connection_name || r.trigger || '—'}{r.environment ? ` · ${r.environment.toUpperCase()}` : ''}</div>
                       </td>
                       <td className="nowrap" title={formatDateTime(r.started_at)}>

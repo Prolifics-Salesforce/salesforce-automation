@@ -9,15 +9,16 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Respons
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from backend import auth, catalog, connections, custom_tests, db, secretbox
+from backend import apex, auth, catalog, connections, custom_tests, db, secretbox
 from backend.test_runner import DEFAULT_TIMEOUT, run_tests
 from framework.config.settings import settings
+from framework.services.apex_test_service import ApexError
 from framework.utilities.logger import get_logger
 
 
 logger = get_logger(__name__)
 
-APP_VERSION = "3.1.0"
+APP_VERSION = "4.0.0"
 
 app = FastAPI(
     title="SF TestHub API",
@@ -59,7 +60,7 @@ def _salesforce_configured():
 
 def _iso(row):
     out = dict(row)
-    for key in ("started_at", "finished_at"):
+    for key in ("started_at", "finished_at", "synced_at"):
         if out.get(key) is not None:
             out[key] = out[key].isoformat()
     return out
@@ -296,12 +297,14 @@ def execute_all_tests():
 
 
 @protected.get("/runs")
-def list_runs(limit: int = 20, offset: int = 0, status: Optional[str] = None):
+def list_runs(limit: int = 20, offset: int = 0, status: Optional[str] = None, kind: Optional[str] = None):
     if status and status not in db.RUN_STATUSES:
         raise HTTPException(status_code=400, detail="Unknown status filter")
+    if kind and kind not in ("pytest", "apex"):
+        raise HTTPException(status_code=400, detail="Unknown run kind")
     try:
         rows, total = db.list_runs(
-            limit=max(1, min(limit, 100)), offset=max(0, offset), status=status
+            limit=max(1, min(limit, 100)), offset=max(0, offset), status=status, kind=kind
         )
     except Exception as exc:
         logger.exception("Failed to load test runs")
@@ -322,6 +325,8 @@ def get_active_run():
         return {"run": None}
     try:
         run = db.active_run()
+        if run and run["kind"] == "apex" and apex.sync(run["id"]):
+            run = db.active_run()  # Salesforce was just checked
     except Exception as exc:
         logger.exception("Failed to load the active run")
         raise HTTPException(status_code=503, detail=str(exc))
@@ -333,12 +338,23 @@ def get_run(run_id: int):
     _require_db()
     try:
         run = db.get_run(run_id)
+        if run and run["status"] == "running" and run["kind"] == "apex" and apex.sync(run_id):
+            run = db.get_run(run_id)
     except Exception as exc:
         logger.exception("Failed to load test run %s", run_id)
         raise HTTPException(status_code=503, detail=str(exc))
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
     return _iso(run)
+
+
+@protected.post("/runs/{run_id}/abort")
+def abort_run(run_id: int):
+    _require_db()
+    try:
+        return apex.abort(run_id)
+    except ApexError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @protected.get("/runs/{run_id}/junit.xml")
@@ -359,7 +375,10 @@ def export_junit(run_id: int):
         timestamp=run["started_at"].isoformat() if run["started_at"] else "",
     )
     for t in run["tests"]:
-        classname = t["file"].removesuffix(".py").replace("/", ".") if t.get("file") else t["module"]
+        if run["kind"] == "apex":
+            classname = t.get("file") or "apex"
+        else:
+            classname = t["file"].removesuffix(".py").replace("/", ".") if t.get("file") else t["module"]
         case = ET.SubElement(
             suite, "testcase",
             classname=classname or "",
@@ -381,9 +400,11 @@ def export_junit(run_id: int):
 
 
 @protected.get("/stats")
-def get_stats(window: int = 30):
+def get_stats(window: int = 30, kind: str = "pytest"):
+    if kind not in ("pytest", "apex"):
+        raise HTTPException(status_code=400, detail="Unknown run kind")
     try:
-        stats = db.dashboard_stats(window=max(1, min(window, 200)))
+        stats = db.dashboard_stats(window=max(1, min(window, 200)), kind=kind)
     except Exception as exc:
         logger.exception("Failed to compute stats")
         raise HTTPException(status_code=503, detail=str(exc))
@@ -405,6 +426,7 @@ class ConnectionBody(BaseModel):
     client_secret: Optional[str] = Field(default=None, max_length=255)
     environment: Optional[str] = Field(default=None, max_length=20)
     is_default: Optional[bool] = None
+    allow_writes: Optional[bool] = None
 
 
 def _bad_request(exc):
@@ -464,6 +486,48 @@ def delete_connection(conn_id: int):
     except ValueError as exc:
         raise _bad_request(exc)
     return {"ok": True}
+
+
+# ------------------------------------------------------------- Apex tests
+
+class ApexTestChoice(BaseModel):
+    class_id: str = Field(..., max_length=18)
+    methods: List[str] = Field(default_factory=list, max_length=200)
+
+
+class ApexRunRequest(BaseModel):
+    connection_id: Optional[str] = Field(default=None, max_length=20)
+    tests: List[ApexTestChoice] = Field(default_factory=list, max_length=500)
+    run_local_tests: bool = False
+
+
+@protected.get("/apex")
+def apex_catalog(connection_id: Optional[str] = None, refresh: bool = False):
+    """The org's Apex test classes and methods, and its code coverage."""
+    try:
+        return apex.catalog(connection_id, refresh=refresh)
+    except ApexError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Failed to read the org's Apex classes")
+        raise HTTPException(status_code=502, detail=f"Could not read Apex classes from Salesforce: {exc}")
+
+
+@protected.post("/apex/runs")
+def start_apex_run(body: ApexRunRequest):
+    """Queue Apex tests in Salesforce; follow the run at /runs/{id}."""
+    _require_db()
+    try:
+        run_id = apex.start(
+            body.connection_id,
+            tests=[t.model_dump() for t in body.tests],
+            run_local_tests=body.run_local_tests,
+        )
+    except db.RunInProgress as exc:
+        raise HTTPException(status_code=409, detail=f"Run #{exc.run_id} is still in progress. Wait for it to finish.")
+    except ApexError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _iso(db.get_run(run_id))
 
 
 # ------------------------------------------------- browser-written tests

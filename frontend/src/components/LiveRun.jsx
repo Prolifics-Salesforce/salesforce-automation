@@ -15,6 +15,8 @@ export function LivePanel({ run }) {
   const c = p.counts || {}
   const failed = (c.failed || 0) + (c.error || 0)
   const recent = results.slice(-5).reverse()
+  const apex = run?.kind === 'apex'
+  const classes = Object.entries(p.classes || {})
   const ticks = total
     ? Array.from({ length: Math.max(total, done) }, (_, i) => (results[i] ? results[i][1] : i === done ? 'current' : ''))
     : ['current']
@@ -40,8 +42,16 @@ export function LivePanel({ run }) {
         {p.current ? <>running <b>{short(p.current)}</b></>
           : total == null ? 'collecting tests'
           : done >= total ? `saving ${plural(done, 'result')}`
+          : apex ? 'queued in Salesforce'
           : 'starting next test'}
       </div>
+      {apex && classes.length > 0 && (
+        <div className="live-feed">
+          {classes.slice(0, 6).map(([name, state]) => (
+            <div key={name}><i className={state === 'Completed' ? 'passed' : state === 'Failed' ? 'failed' : state === 'Aborted' ? 'skipped' : ''} /><span>{name}</span>{state}</div>
+          ))}
+        </div>
+      )}
       {recent.length > 0 && (
         <div className="live-feed">
           {recent.map(([id, outcome, d]) => (

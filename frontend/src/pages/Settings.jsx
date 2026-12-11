@@ -213,6 +213,21 @@ function ConnectionRow({ c, canManage, onEdit, onChanged }) {
   }
 
   const status = result || (c.last_check_at ? { ok: c.last_check_ok, message: c.last_check_message } : null)
+  const production = result?.is_production ?? c.is_production
+  const orgType = result?.org_type ?? c.org_type
+  const apex = result?.can_run_apex ?? c.can_run_apex
+
+  function toggleWrites(on) {
+    if (on && !window.confirm(
+      `Allow tests that create, change and delete records in ${c.name}?
+
+`
+      + 'This is a production org. The tests clean up after themselves, but they do write real records '
+      + '(and run the org’s automation, e.g. emails or integrations, on them).',
+    )) return
+    act('writes', () => api.updateConnection(c.id, { allow_writes: on }),
+      on ? 'Tests that create records may now run on this org' : 'Tests that create records are off for this org')
+  }
 
   return (
     <div className="conn-row">
@@ -222,6 +237,8 @@ function ConnectionRow({ c, canManage, onEdit, onChanged }) {
           {c.is_default && <span className="tag">Default</span>}
           {c.environment && <span className="tag">{c.environment.toUpperCase()}</span>}
           {c.source === 'env' && <span className="tag">from server env</span>}
+          {production === true && <span className="tag prod-tag"><ShieldAlert size={11} aria-hidden="true" /> Production</span>}
+          {production === false && orgType && <span className="tag">{orgType}</span>}
         </div>
         <div className="conn-meta mono">{c.login_host || '—'} · {c.api_version || '—'} · key {c.client_id_hint || '—'}</div>
         {status && (
@@ -230,6 +247,27 @@ function ConnectionRow({ c, canManage, onEdit, onChanged }) {
             {status.message}{!result && c.last_check_at ? ` · ${relativeTime(c.last_check_at)}` : ''}
           </div>
         )}
+        <div className="conn-facts">
+          <span>
+            Apex tests:{' '}
+            {apex === true ? <b className="ok-text">can run</b>
+              : apex === false ? <b className="bad-text">user needs the Author Apex permission</b>
+              : <span className="muted">unknown, press Test</span>}
+          </span>
+          {production === true && (
+            c.editable && canManage ? (
+              <label className="switch-row">
+                <input type="checkbox" checked={!!c.allow_writes} disabled={!!busy} onChange={e => toggleWrites(e.target.checked)} />
+                <span>Allow tests that create records{c.allow_writes ? '' : ' (off: those tests are skipped here)'}</span>
+              </label>
+            ) : (
+              <span>
+                Tests that create records: <b>{c.allow_writes ? 'allowed' : 'skipped'}</b>
+                {c.source === 'env' ? ' (server setting SF_ALLOW_PRODUCTION_WRITES)' : ''}
+              </span>
+            )
+          )}
+        </div>
       </div>
       <div className="conn-actions">
         <button className="btn sm" onClick={() => act('check', () => api.checkConnection(c.id))} disabled={!!busy}>

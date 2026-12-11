@@ -35,6 +35,7 @@ MODULE_LABELS = {
     "contact": "Contact Management",
     "opportunity": "Opportunity Management",
     "case": "Case Management",
+    "apex": "Apex Testing",
     "metadata": "Metadata Validation",
     "authentication": "Authentication",
     "integration": "End-to-end flows",

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { Activity, ArrowRight, CircleCheck, Database, Play, Timer, TriangleAlert } from 'lucide-react'
+import { Activity, ArrowRight, Braces, CircleCheck, Database, Play, Timer, TriangleAlert } from 'lucide-react'
 import { useData, usePortal } from '../context/PortalContext'
 import { Q } from '../lib/query'
 import { prefetchRoute } from '../lib/routes'
@@ -9,7 +9,8 @@ import { groupFailures } from '../lib/failures'
 import { SERIES } from '../lib/status'
 import StatusBadge from '../components/StatusBadge'
 import { LivePanel } from '../components/LiveRun'
-import { DurationChart, Legend, RunResultsChart } from '../components/charts'
+import { CoverageChart, DurationChart, Legend, RunResultsChart } from '../components/charts'
+import { CoverageBar, CoverageVerdict } from '../components/Coverage'
 import { Alert, Card, CountUp, EmptyState, HistoryDots, ResultBar, SkeletonRows } from '../components/ui'
 
 const WINDOW = 30
@@ -236,6 +237,10 @@ export default function Dashboard() {
   const { health, openRunDialog, activeRun, live } = usePortal()
   const navigate = useNavigate()
   const stats = useData(Q.stats(WINDOW))
+  const apexStats = useData(Q.stats(WINDOW, 'apex'))
+  const a = apexStats.data
+  const apexLast = a?.last_run
+  const apexTrend = a?.trend || []
   const catalog = useData(Q.tests())
 
   const s = stats.data
@@ -452,6 +457,61 @@ export default function Dashboard() {
               </div>
             )}
         </Card>
+      </Section>
+
+      <Section
+        no="05"
+        title="Apex"
+        sub="The org’s own Apex tests, run by Salesforce: results and code coverage per run."
+        right={<Link className="link" to="/apex" onMouseEnter={() => prefetchRoute('/apex')}>Open Apex tests</Link>}
+      >
+        {apexStats.loading ? <Card><SkeletonRows rows={4} /></Card>
+          : !apexLast ? (
+            <Card>
+              <EmptyState icon={Braces} title="No Apex runs yet" action={<Link className="btn" to="/apex">Choose Apex tests</Link>}>
+                Run the org’s Apex test classes to track their results and code coverage here.
+              </EmptyState>
+            </Card>
+          ) : (
+            <div className="section-grid">
+              <Card title="Coverage per run" sub={`Lines of Apex each run’s tests covered · dashed line: ${apexLast.coverage?.threshold || 75}% needed to deploy`} actions={<Legend items={[{ label: 'Coverage', color: 'var(--accent)' }]} />}>
+                <CoverageChart runs={apexTrend} threshold={apexLast.coverage?.threshold || 75} />
+              </Card>
+              <Card
+                title="Latest Apex run"
+                actions={<Link className="link" to={`/runs/${apexLast.id}`}>Run #{apexLast.id}</Link>}
+                flush
+              >
+                <dl className="meta-list two">
+                  <div>
+                    <dt>Org-wide coverage</dt>
+                    <dd className="big">{formatPct(apexLast.coverage?.org_wide)}</dd>
+                    <CoverageBar percent={apexLast.coverage?.org_wide ?? null} threshold={apexLast.coverage?.threshold || 75} label="Org-wide coverage" />
+                  </div>
+                  <div>
+                    <dt>This run’s coverage</dt>
+                    <dd className="big">{formatPct(apexLast.coverage?.percent)}</dd>
+                    <div style={{ marginTop: 10 }}><CoverageVerdict percent={apexLast.coverage?.percent ?? null} threshold={apexLast.coverage?.threshold || 75} /></div>
+                  </div>
+                  <div>
+                    <dt>Result</dt>
+                    <dd style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <StatusBadge status={apexLast.status} />
+                      <span className="muted">{apexLast.passed} of {apexLast.total} passed</span>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Pass rate · runs</dt>
+                    <dd>{formatPct(a.pass_rate)} · {plural(a.runs_in_window || 0, 'run')}</dd>
+                  </div>
+                </dl>
+                <div className="meta-foot">
+                  <span>{apexLast.connection_name} · {relativeTime(apexLast.started_at)}</span>
+                  <span>{(apexLast.scope_label || '').replace(/^Apex · /, '')}</span>
+                </div>
+              </Card>
+            </div>
+          )}
       </Section>
     </>
   )

@@ -12,7 +12,7 @@ export function Card({ title, sub, actions, children, flush, ruled, className = 
             {title && <h2>{title}</h2>}
             {sub && <div className="sub">{sub}</div>}
           </div>
-          {actions && <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexShrink: 0 }}>{actions}</div>}
+          {actions && <div className="card-actions">{actions}</div>}
         </header>
       )}
       <div className={`card-body ${flush ? 'flush' : ''}`}>{children}</div>

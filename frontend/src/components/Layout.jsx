@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useRef, useState } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router'
 import {
-  Check, FlaskConical, History, LayoutDashboard, LogOut, Moon, Play,
+  Braces, Check, FlaskConical, History, LayoutDashboard, LogOut, Moon, Play,
   Search, Server, Sun,
 } from 'lucide-react'
 import { usePortal } from '../context/PortalContext'
@@ -17,10 +17,11 @@ const NAV = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, title: 'Overview' },
   { to: '/runs', label: 'Runs', icon: History, title: 'Test runs' },
   { to: '/tests', label: 'Tests', icon: FlaskConical, title: 'Test cases' },
+  { to: '/apex', label: 'Apex', icon: Braces, title: 'Apex tests' },
   { to: '/settings', label: 'Settings', icon: Server, title: 'Settings' },
 ]
 
-const GO_KEYS = { d: '/', r: '/runs', t: '/tests', e: '/settings' }
+const GO_KEYS = { d: '/', r: '/runs', t: '/tests', a: '/apex', e: '/settings' }
 
 function isActive(to, pathname) {
   return to === '/' ? pathname === '/' : pathname === to || pathname.startsWith(`${to}/`)
@@ -194,7 +195,7 @@ export default function Layout() {
             <span className="topbar-run">
               {busy ? (
                 <Link className="btn live-btn" to={live?.id ? `/runs/${live.id}` : '/'} title="Open the live run">
-                  <span className="btn-text">{prog?.total ? `${prog.done}/${prog.total}` : 'Starting'}</span>
+                  <span className="btn-text">{prog?.total ? `${prog.done}/${prog.total}` : activeRun?.apex ? 'Queuing' : 'Starting'}</span>
                 </Link>
               ) : (
                 <button className="btn primary" onClick={() => openRunDialog()} disabled={!health}>
@@ -218,7 +219,7 @@ export default function Layout() {
                 {live?.id ? <Link className="link" to={`/runs/${live.id}`}>Run #{live.id}</Link> : 'Run'} · <strong>{activeRun?.label || live?.scope_label || 'tests'}</strong>
                 <span className="run-label">
                   {prog?.total
-                    ? ` · ${prog.done} of ${prog.total} done${prog.counts ? ` · ${prog.counts.failed + prog.counts.error} failed` : ''}`
+                    ? ` · ${prog.done} of ${prog.total} done${prog.counts ? ` · ${(prog.counts.failed || 0) + (prog.counts.error || 0)} failed` : ''}`
                     : ' · starting'}
                 </span>
               </span>
@@ -241,7 +242,7 @@ export default function Layout() {
         <span className="keys" aria-label="Keyboard shortcuts">
           <span><kbd>Ctrl</kbd><kbd>K</kbd> search</span>
           <span><kbd>R</kbd> run tests</span>
-          <span><kbd>G</kbd> then <kbd>D</kbd><kbd>R</kbd><kbd>T</kbd><kbd>E</kbd> go to page</span>
+          <span><kbd>G</kbd> then <kbd>D</kbd><kbd>R</kbd><kbd>T</kbd><kbd>A</kbd><kbd>E</kbd> go to page</span>
         </span>
       </footer>
 

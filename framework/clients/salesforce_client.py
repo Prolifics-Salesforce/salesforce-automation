@@ -41,17 +41,46 @@ class LeadConversionError(AssertionError):
     """Salesforce refused to convert a lead (reported as a test failure)."""
 
 
+class WritesBlocked(Exception):
+    """A request that would change data was refused (production safety)."""
+
+
+# Requests that change nothing in the org's data even though they are not
+# GETs: SOQL, starting / aborting Apex test runs and signing in.
+_ALWAYS_ALLOWED = ("/query", "/tooling/runTestsAsynchronous", "/tooling/runTestsSynchronous",
+                   "/sobjects/ApexTestQueueItem/", "/services/oauth2/")
+
+
 class SalesforceClient:
 
-    def __init__(self):
+    def __init__(self, credentials=None):
+        """credentials: {"client_id", "client_secret", "login_url", "api_version"}
+        for a specific org; without it, the SF_* settings (.env) are used."""
 
         self.session = requests.Session()
         self.timeout = settings.timeout
 
         self.base_url = None
-        self.auth = SalesforceAuth()
+        creds = credentials or {}
+        self.api_version = creds.get("api_version") or settings.api_version
+        self.auth = SalesforceAuth(creds.get("client_id"), creds.get("client_secret"), creds.get("login_url"))
+
+        # Set (to a reason) to refuse requests that would change records,
+        # e.g. on a production org; see block_writes().
+        self.writes_blocked = None
 
         logger.info("Salesforce API client initialized")
+
+    def block_writes(self, reason):
+        """Refuse every request that could create, change or delete data."""
+        self.writes_blocked = reason
+
+    def _check_write(self, method, endpoint):
+        if not self.writes_blocked or method == "GET":
+            return
+        if any(part in endpoint for part in _ALWAYS_ALLOWED):
+            return
+        raise WritesBlocked(self.writes_blocked)
 
     # --------------------------------------------------
     # Salesforce connection
@@ -83,7 +112,7 @@ class SalesforceClient:
     @property
     def api(self):
         """REST base path for the configured API version."""
-        return f"/services/data/{settings.api_version}"
+        return f"/services/data/{self.api_version}"
 
     # --------------------------------------------------
     # HTTP methods (return the raw response)
@@ -171,8 +200,9 @@ class SalesforceClient:
         warns is saved through, as when sales clicks "Save anyway".
         Raises LeadConversionError with Salesforce's message when refused.
         """
+        self._check_write("POST", "/services/Soap/convertLead")
         token = self.session.headers.get("Authorization", "").removeprefix("Bearer ")
-        version = settings.api_version.lstrip("v")
+        version = self.api_version.lstrip("v")
         fields = [
             ("convertedStatus", converted_status),
             ("doNotCreateOpportunity", "false" if create_opportunity else "true"),
@@ -252,6 +282,7 @@ class SalesforceClient:
                 "Call connect() first."
             )
 
+        self._check_write(method, endpoint)
         url = endpoint if endpoint.startswith("http") else f"{self.base_url}{endpoint}"
 
         logger.info("Sending %s request to %s", method, endpoint)

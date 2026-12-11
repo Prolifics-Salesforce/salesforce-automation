@@ -10,6 +10,7 @@ const loaders = {
   tests: () => import('../pages/Tests'),
   settings: () => import('../pages/Settings'),
   testEditor: () => import('../pages/TestEditor'),
+  apex: () => import('../pages/Apex'),
 }
 
 export const Pages = {
@@ -19,13 +20,15 @@ export const Pages = {
   Tests: lazy(loaders.tests),
   Settings: lazy(loaders.settings),
   TestEditor: lazy(loaders.testEditor),
+  Apex: lazy(loaders.apex),
 }
 
 export const RUNS_PAGE_SIZE = 20
 
-export function runsQuery(status, page = 1) {
+export function runsQuery(status, page = 1, kind = '') {
   const params = { limit: RUNS_PAGE_SIZE, offset: (page - 1) * RUNS_PAGE_SIZE }
   if (status) params.status = status
+  if (kind) params.kind = kind
   return Q.runs(params)
 }
 
@@ -51,6 +54,10 @@ export function prefetchRoute(href) {
     case '/tests':
       loaders.tests()
       prefetchQuery(Q.tests(), 60000)
+      break
+    case '/apex':
+      loaders.apex()
+      prefetchQuery(Q.connections())
       break
     case '/settings':
       loaders.settings()

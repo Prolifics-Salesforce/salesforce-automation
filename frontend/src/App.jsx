@@ -38,6 +38,7 @@ function Gate() {
         <Route path="tests" element={<Pages.Tests />} />
         <Route path="tests/new" element={<Pages.TestEditor />} />
         <Route path="tests/edit/:id" element={<Pages.TestEditor />} />
+        <Route path="apex" element={<Pages.Apex />} />
         <Route path="settings" element={<Pages.Settings />} />
         <Route path="*" element={<NotFound />} />
       </Route>

@@ -65,7 +65,16 @@ def test_run_env_maps_org_to_framework_variables():
     assert env == {
         "SF_CLIENT_ID": "id", "SF_CLIENT_SECRET": "secret",
         "SF_LOGIN_URL": "https://a.my.salesforce.com", "SF_API_VERSION": "v68.0", "SF_ENV": "uat",
+        "SF_ALLOW_PRODUCTION_WRITES": "0",
     }
+
+
+def test_run_env_passes_the_orgs_production_write_choice():
+    env = connections.run_env({
+        "client_id": "id", "client_secret": "secret", "login_url": "https://a.my.salesforce.com",
+        "api_version": "v68.0", "allow_writes": True,
+    })
+    assert env["SF_ALLOW_PRODUCTION_WRITES"] == "1"
 
 
 # --------------------------------------------------------------- secrets
