@@ -121,7 +121,11 @@ def validate(data, partial=False):
 # --------------------------------------------------------------- reading
 
 def _effective_production(row):
-    """True / False; unknown counts as production unless it is a developer instance."""
+    """True / False. A developer instance (devNNNN.service-now.com) is never
+    production, even though ServiceNow sets glide.installation.production on
+    them; for any other instance, unknown counts as production."""
+    if is_developer_host(row.get("instance_url")):
+        return False
     if row.get("is_production") is not None:
         return bool(row["is_production"])
     return not is_developer_host(row.get("instance_url"))
@@ -466,8 +470,8 @@ def check(instance_url, user, password):
             instance_name = values.get("instance_name") or None
     except (requests.RequestException, ValueError, KeyError):
         pass
-    if production is None and is_developer_host(instance_url):
-        production = False
+    if is_developer_host(instance_url):
+        production = False  # personal developer instances report "production" too
 
     latency = int((time.monotonic() - t0) * 1000)
     kind = ("production" if production else "not production") if production is not None \

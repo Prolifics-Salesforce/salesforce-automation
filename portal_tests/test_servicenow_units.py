@@ -60,7 +60,8 @@ def test_atf_suite_id_must_look_like_a_sys_id():
     ({"instance_url": "https://dev12345.service-now.com", "is_production": None}, False),   # developer instance
     ({"instance_url": "https://acme.service-now.com", "is_production": None}, True),        # unknown: be careful
     ({"instance_url": "https://acme.service-now.com", "is_production": False}, False),      # checked: not production
-    ({"instance_url": "https://dev1.service-now.com", "is_production": True}, True),
+    ({"instance_url": "https://dev1.service-now.com", "is_production": True}, False),       # developer: never production
+    ({"instance_url": "https://acme.service-now.com", "is_production": True}, True),
 ])
 def test_unknown_instances_count_as_production(row, production):
     assert sn_instances._effective_production(row) is production
