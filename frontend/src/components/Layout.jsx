@@ -14,6 +14,8 @@ import RunDialog from './RunDialog'
 import Toasts from './Toasts'
 import { SkeletonRows } from './ui'
 
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+
 const NAV = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, title: 'Overview' },
   { to: '/runs', label: 'Runs', icon: History, title: 'Test runs' },
@@ -63,7 +65,7 @@ function SystemStatus({ health, healthLoaded }) {
 
   return (
     <div className="sys" ref={ref}>
-      <button className="sys-button" aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen(o => !o)}>
+      <button className="sys-button" aria-expanded={open} aria-haspopup="dialog" aria-label={`System status: ${summary}`} title={summary} onClick={() => setOpen(o => !o)}>
         <span className={`dot ${worst} ${worst === 'ok' ? 'live' : ''}`} aria-hidden="true" />
         <span className="sys-text">{summary}</span>
       </button>
@@ -176,10 +178,12 @@ export default function Layout() {
           </nav>
 
           <div className="topbar-right">
-            <button className="search-trigger" onClick={() => setPaletteOpen(true)} aria-label="Open command menu">
-              <Search size={15} aria-hidden="true" />
-              <span className="grow">Search or jump to…</span>
-              <kbd>Ctrl K</kbd>
+            <button className="search-trigger" onClick={() => setPaletteOpen(true)} aria-label="Search tests, runs and pages" title="Search tests, runs and pages">
+              <Search size={15} className="search-icon" aria-hidden="true" />
+              <span className="grow">Search…</span>
+              <span className="keys" aria-hidden="true">
+                <kbd>{IS_MAC ? '⌘' : 'Ctrl'}</kbd><kbd>K</kbd>
+              </span>
             </button>
             <SystemStatus health={health} healthLoaded={healthLoaded} />
             <button

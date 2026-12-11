@@ -16,13 +16,11 @@ const LOCAL_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
 function Locked({ session }) {
   if (session?.can_manage) return null
-  return (
-    <Alert tone="info">
-      {session?.admin_locked
-        ? session.locked_message
-        : 'Sign in as admin (Settings) to change these.'}
-    </Alert>
-  )
+  if (session?.admin_locked) return <Alert tone="info">{session.locked_message}</Alert>
+  // Members just see the setup read-only; only shared-password sign-in has
+  // an admin sign-in to point to.
+  if (session?.password_login) return <Alert tone="info">Sign in as admin (Settings) to change these.</Alert>
+  return null
 }
 
 /* ------------------------------------------------------------ schedules */

@@ -361,7 +361,8 @@ export default function Settings() {
         ruled
         flush
       >
-        {session?.admin_enabled && !canManage && <AdminSignIn />}
+        {/* Only with shared-password sign-in; with Clerk, admins are set in Clerk. */}
+        {session?.password_login && session?.admin_enabled && !canManage && <AdminSignIn />}
         {conns.loading ? <SkeletonRows rows={3} />
           : conns.error ? <div className="card-body"><Alert tone="danger">{conns.error.message}</Alert></div>
           : !list.length ? (
