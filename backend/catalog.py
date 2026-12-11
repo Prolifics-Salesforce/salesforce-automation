@@ -58,6 +58,8 @@ def child_env(extra=None):
         [str(PROJECT_ROOT)] + [p for p in sys.path if p]
     )
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # Tests run from a copy of tests/ may still need project files (config/).
+    env["PORTAL_PROJECT_ROOT"] = str(PROJECT_ROOT)
     if extra:
         env.update(extra)
     return env
@@ -103,6 +105,19 @@ def available_markers():
     return markers
 
 
+def collection_problem(stdout, stderr, limit=4000):
+    """The part of pytest's output that explains why files did not load (its
+    ERRORS section), not the list of tests that did load."""
+    text = stdout or ""
+    match = re.search(r"^=+ ERRORS =+$", text, re.M)
+    if match:
+        text = text[match.start():]
+    else:
+        text = "\n".join(line for line in text.splitlines() if "::" not in line or "ERROR" in line)
+    text = (text + "\n" + (stderr or "")).strip()
+    return text[:limit] + ("\n…" if len(text) > limit else "")
+
+
 def collect(force=False):
     from backend import custom_tests
 
@@ -138,7 +153,7 @@ def collect(force=False):
 
     collection_error = None
     if proc.returncode not in (0, 5):
-        collection_error = (proc.stdout + "\n" + proc.stderr).strip()[-4000:]
+        collection_error = collection_problem(proc.stdout, proc.stderr)
         logger.error("Test collection reported problems")
 
     counts = {}

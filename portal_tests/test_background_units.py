@@ -402,3 +402,33 @@ def test_imported_run_is_stored_finished(monkeypatch):
     assert stored["run"]["status"] == "failed" and stored["run"]["summary"]["total"] == 4
     with pytest.raises(imports_mod.BadReport):
         imports_mod.import_run(JUNIT, kind="pytest")
+
+
+# ------------------------------------------------------- test loading
+
+from backend import catalog as catalog_mod
+
+COLLECT_OUT = """tests/api/a/test_a.py::test_one
+tests/api/b/test_b.py::test_two
+==================================== ERRORS ====================================
+____________ ERROR collecting tests/api/security/test_access.py ____________
+FileNotFoundError: config/access.yaml
+=========================== short test summary info ============================
+ERROR tests/api/security/test_access.py - FileNotFoundError
+2 tests collected, 1 error in 0.2s
+"""
+
+
+def test_load_errors_show_the_error_not_the_test_list():
+    shown = catalog_mod.collection_problem(COLLECT_OUT, "")
+    assert shown.startswith("===") and "FileNotFoundError" in shown
+    assert "test_a.py::test_one" not in shown
+
+
+def test_load_errors_without_an_errors_section_keep_error_lines():
+    shown = catalog_mod.collection_problem("tests/x.py::t\nImportError: no module y\n", "warning on stderr")
+    assert "ImportError" in shown and "tests/x.py::t" not in shown and "warning on stderr" in shown
+
+
+def test_test_processes_know_the_project_folder():
+    assert catalog_mod.child_env()["PORTAL_PROJECT_ROOT"] == str(catalog_mod.PROJECT_ROOT)

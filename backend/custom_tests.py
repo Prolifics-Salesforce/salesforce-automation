@@ -227,6 +227,9 @@ def workspace():
         for name in ("conftest.py", "pytest.ini"):
             if (PROJECT_ROOT / name).exists():
                 shutil.copy2(PROJECT_ROOT / name, target / name)
+        # Test settings the suites read (e.g. config/access.yaml).
+        if (PROJECT_ROOT / "config").is_dir():
+            shutil.copytree(PROJECT_ROOT / "config", target / "config", ignore=_ignore)
 
         files = {}
         with db._connect() as conn:

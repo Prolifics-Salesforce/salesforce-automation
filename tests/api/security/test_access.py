@@ -8,6 +8,7 @@ shared. The tests sign in as the integration user only; Salesforce
 reports the persona's access, so no persona password is needed.
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,21 @@ from framework.utilities.records import unique_name
 
 
 
-CONFIG = yaml.safe_load((Path(__file__).resolve().parents[3] / "config" / "access.yaml").read_text())
+def _load_config():
+    """config/access.yaml from the project (the test may run from a copy of
+    the tests folder, so look upwards and in PORTAL_PROJECT_ROOT)."""
+    here = Path(__file__).resolve()
+    roots = [Path(os.environ["PORTAL_PROJECT_ROOT"])] if os.getenv("PORTAL_PROJECT_ROOT") else []
+    for root in roots + list(here.parents):
+        path = root / "config" / "access.yaml"
+        if path.is_file():
+            return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return None
+
+
+CONFIG = _load_config()
+if CONFIG is None:
+    pytest.skip("config/access.yaml not found: access tests need it", allow_module_level=True)
 PERSONAS = CONFIG.get("personas") or {}
 LETTERS = (("C", "Create"), ("R", "Read"), ("E", "Edit"), ("D", "Delete"),
            ("V", "ViewAllRecords"), ("M", "ModifyAllRecords"))
