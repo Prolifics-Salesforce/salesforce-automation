@@ -388,6 +388,9 @@ redeploy. Until `ADMIN_PASSWORD` is set, everything that changes setup
 (orgs, schedules, alerts, tokens, known issues) is locked; with
 `PORTAL_PASSWORD` unset, anyone with the link can view results and run tests.
 
+The live site has `ADMIN_PASSWORD`, `PORTAL_PASSWORD` and `CRON_SECRET` set
+(Production, Sensitive). The values are kept outside the repository.
+
 **Also set:** `CRON_SECRET` (any long random value; Vercel sends it with
 its cron calls, so nobody else can trigger the background tick), and
 optionally `ALERT_WEBHOOK_URL` instead of saving the alert address in
