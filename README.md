@@ -435,10 +435,11 @@ alerts, tokens, known issues) is locked; without Clerk or
 
 The live site signs in with Clerk: the "SF TestHub" Clerk application
 (development instance, invite-only; email, Google and Microsoft sign-in),
-with `CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` and `CLERK_ADMIN_EMAILS` set
-in Vercel, plus `CRON_SECRET` (Production, Sensitive). Clerk is the only
-sign-in; any leftover `PORTAL_PASSWORD` / `ADMIN_PASSWORD` is ignored. Values
-are kept outside the repository. Add people in the Clerk dashboard (Users →
+with `CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` set in Vercel, plus
+`CRON_SECRET`, `SETTINGS_KEY`, `ALLOW_BROWSER_TESTS` and `DATABASE_URL`.
+Clerk is the only sign-in (no portal passwords are set); admins are marked
+in Clerk with public metadata `{"role": "admin"}`. Values are kept outside
+the repository. Add people in the Clerk dashboard (Users →
 Invitations, or Create user for test accounts).
 
 **Also set:** `CRON_SECRET` (any long random value; Vercel sends it with
