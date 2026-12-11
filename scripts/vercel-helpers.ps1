@@ -48,6 +48,10 @@ function Set-VercelVar([string]$Name, [string]$Value, [string]$Project, [string]
 }
 
 function Invoke-VercelDeploy([string]$Project, [string]$Scope) {
+    # Rebuild the live deployment (the code from GitHub) so new values take
+    # effect; never upload this folder, so the site keeps matching GitHub.
     Write-Host "Redeploying production so the new values take effect..."
-    Invoke-Vercel -VercelArgs @("deploy", "--prod", "--yes", "--project", $Project, "--scope", $Scope) | Out-Null
+    Invoke-Vercel -VercelArgs @(
+        "redeploy", "salesforce-automation-omega.vercel.app", "--environment", "production", "--scope", $Scope
+    ) | Out-Null
 }

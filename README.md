@@ -235,12 +235,12 @@ and redeploys (values are stored as Sensitive and never printed):
 
 Run it again whenever the credentials change.
 
-**Code changes** - from the project root:
-
-    vercel deploy --prod --yes --project salesforce-automation --scope prolifics-si-team
-
-Vercel is not connected to GitHub, so pushing to GitHub does not deploy;
-run the command above after pushing.
+**Code changes** - the Vercel project is connected to
+[Prolifics-Salesforce/salesforce-automation](https://github.com/Prolifics-Salesforce/salesforce-automation):
+every push to `main` deploys the live site, and every pull request gets
+its own preview link. GitHub is the source of truth; avoid deploying
+from a local folder with `vercel deploy --prod`, or the live site will run
+code that is not on GitHub.
 
 **Limits:** a dashboard run must finish within the 300-second Vercel
 function limit (`vercel.json`). For longer suites, run pytest from the
