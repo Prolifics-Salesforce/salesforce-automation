@@ -237,7 +237,10 @@ are reported as skipped. The `servicenow-screen-tests` job in
 `.github/workflows/ci.yml` runs them (secrets `SN_INSTANCE`, `SN_USER`,
 `SN_PASSWORD`, `SN_UI_USER`, `SN_UI_PASSWORD`; optional variables
 `TESTHUB_SN_INSTANCE_ID` and `SN_BLOCK_WRITES=1`) and sends the results to
-the portal as "ServiceNow screen tests". Locally:
+the portal as "ServiceNow screen tests". It runs on every push to main and
+from Actions → CI → **Run workflow**, not nightly, because a personal
+developer instance is usually asleep then (wake it first; an asleep instance
+is skipped with a warning). Locally:
 
     cd servicenow
     pip install playwright && python -m playwright install chromium

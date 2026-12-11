@@ -134,7 +134,9 @@ jobs:
 
   servicenow-screen-tests:
     # ServiceNow forms in a real browser; results go to the portal as "ServiceNow screen tests".
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    # Not nightly: a personal developer instance is usually asleep then. Runs on push to main
+    # and from the "Run workflow" button (wake the instance first).
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: backend
     runs-on: ubuntu-latest
     env:
