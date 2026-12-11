@@ -423,8 +423,13 @@ or `ADMIN_PASSWORD`, everything that changes setup (orgs, schedules,
 alerts, tokens, known issues) is locked; without Clerk or
 `PORTAL_PASSWORD`, anyone with the link can view results and run tests.
 
-The live site has `ADMIN_PASSWORD`, `PORTAL_PASSWORD` and `CRON_SECRET` set
-(Production, Sensitive). The values are kept outside the repository.
+The live site signs in with Clerk: the "SF TestHub" Clerk application
+(development instance, invite-only; email, Google and Microsoft sign-in),
+with `CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` and `CLERK_ADMIN_EMAILS` set
+in Vercel. `ADMIN_PASSWORD`, `PORTAL_PASSWORD` and `CRON_SECRET` are also set
+(Production, Sensitive); the passwords stay as a fallback until Clerk
+sign-in is confirmed, then they are removed. Values are kept outside the
+repository. Invite people in the Clerk dashboard (Users → Invitations).
 
 **Also set:** `CRON_SECRET` (any long random value; Vercel sends it with
 its cron calls, so nobody else can trigger the background tick), and
