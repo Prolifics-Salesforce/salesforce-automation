@@ -1,10 +1,13 @@
 import { BrowserRouter, Link, Route, Routes } from 'react-router'
 import { Compass, Loader } from 'lucide-react'
+import { lazy, Suspense } from 'react'
 import { PortalProvider, usePortal } from './context/PortalContext'
 import Layout from './components/Layout'
 import { EmptyState } from './components/ui'
 import Login from './pages/Login'
 import { Pages } from './lib/routes'
+
+const ClerkShell = lazy(() => import('./components/ClerkShell'))
 
 function NotFound() {
   return (
@@ -16,19 +19,31 @@ function NotFound() {
   )
 }
 
+function Loading() {
+  return (
+    <div className="login-page" aria-busy="true">
+      <Loader size={20} className="spin" aria-label="Loading" style={{ color: 'var(--ink-3)' }} />
+    </div>
+  )
+}
+
 function Gate() {
   const { session } = usePortal()
 
-  if (!session) {
-    return (
-      <div className="login-page" aria-busy="true">
-        <Loader size={20} className="spin" aria-label="Loading" style={{ color: 'var(--ink-3)' }} />
-      </div>
-    )
-  }
+  if (!session) return <Loading />
 
-  if (session.auth_enabled && !session.authenticated) return <Login />
+  const content = session.auth_enabled && !session.authenticated ? <Login /> : <Portal />
+  if (!session.clerk_publishable_key) return content
 
+  // Clerk sign-in: each person has their own account.
+  return (
+    <Suspense fallback={<Loading />}>
+      <ClerkShell publishableKey={session.clerk_publishable_key}>{content}</ClerkShell>
+    </Suspense>
+  )
+}
+
+function Portal() {
   return (
     <Routes>
       <Route element={<Layout />}>

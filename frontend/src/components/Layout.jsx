@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import { usePortal } from '../context/PortalContext'
 import { api } from '../lib/api'
+import { clerkSignOut } from '../lib/clerkSession'
 import { isTyping, useIndicator, useNow } from '../lib/hooks'
 import { prefetchRoute, warmAllRoutes } from '../lib/routes'
 import CommandPalette from './CommandPalette'
@@ -136,6 +137,7 @@ export default function Layout() {
 
   async function logout() {
     await api.logout().catch(() => {})
+    await clerkSignOut()
     setSession(s => ({ ...s, authenticated: !s?.auth_enabled, is_admin: false, role: null }))
     notify({ tone: 'info', title: 'Signed out' })
   }

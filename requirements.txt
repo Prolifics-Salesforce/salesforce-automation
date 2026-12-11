@@ -6,4 +6,5 @@ fastapi
 uvicorn
 psycopg[binary]>=3.2
 cryptography>=43
+PyJWT>=2.8
 tzdata

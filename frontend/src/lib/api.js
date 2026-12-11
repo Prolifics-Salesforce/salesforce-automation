@@ -1,4 +1,5 @@
 import { plain } from './failures'
+import { clerkToken } from './clerkSession'
 // The API is served from the same site at /api (Vercel function in
 // production, Vite proxy to FastAPI in local dev). Set VITE_API_BASE_URL
 // only to use an API hosted elsewhere.
@@ -13,12 +14,16 @@ export class ApiError extends Error {
 
 async function request(path, { method = 'GET', body, signal } = {}) {
   let response
+  const headers = {}
+  if (body) headers['Content-Type'] = 'application/json'
+  const token = await clerkToken()
+  if (token) headers['X-Clerk-Token'] = token
   try {
     response = await fetch(`${BASE}${path}`, {
       method,
       signal,
       credentials: 'include',
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      headers,
       body: body ? JSON.stringify(body) : undefined,
     })
   } catch (error) {

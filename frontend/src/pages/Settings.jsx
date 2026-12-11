@@ -402,15 +402,19 @@ export default function Settings() {
             <dl className="kv">
               <dt>Portal sign-in</dt>
               <dd>
-                {c.auth_enabled
-                  ? <span className="badge passed"><ShieldCheck size={13} aria-hidden="true" />Password protected</span>
-                  : <span className="badge skipped"><ShieldAlert size={13} aria-hidden="true" />Open to anyone with the link</span>}
+                {c.sign_in === 'Clerk'
+                  ? <span className="badge passed"><ShieldCheck size={13} aria-hidden="true" />Personal accounts (Clerk)</span>
+                  : c.auth_enabled
+                    ? <span className="badge passed"><ShieldCheck size={13} aria-hidden="true" />Password protected</span>
+                    : <span className="badge skipped"><ShieldAlert size={13} aria-hidden="true" />Open to anyone with the link</span>}
               </dd>
               <dt>Changing setup</dt>
               <dd>
-                {c.admin_enabled
-                  ? 'Admins only'
-                  : <span className="badge skipped"><Lock size={13} aria-hidden="true" />Locked until ADMIN_PASSWORD is set</span>}
+                {c.sign_in === 'Clerk'
+                  ? 'Admins only: Clerk users with role "admin"'
+                  : c.admin_enabled
+                    ? 'Admins only'
+                    : <span className="badge skipped"><Lock size={13} aria-hidden="true" />Locked until Clerk or ADMIN_PASSWORD is set</span>}
               </dd>
               <dt>Who did what</dt>
               <dd><a className="link" href="/automation?tab=activity">Activity log</a></dd>

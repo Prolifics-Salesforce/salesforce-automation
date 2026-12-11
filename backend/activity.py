@@ -35,6 +35,9 @@ def actor_of(request):
         return f"API token: {token['name']}", "token"
     role = auth.request_role(request)
     name = auth.request_name(request)
+    email = auth.request_email(request) if role else None
+    if email and email != name:
+        name = f"{name} ({email})" if name else email
     if not auth.is_enabled() and not role:
         return name or "Anyone with the link", "open"
     return name or (role or "unknown"), role

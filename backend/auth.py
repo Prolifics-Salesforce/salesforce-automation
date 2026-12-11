@@ -6,6 +6,10 @@
   manage orgs, schedules, alerts, API tokens and browser-written tests.
   When unset, none of that can be changed from the browser at all: the
   portal never lets anonymous visitors change its setup.
+- Clerk (backend/clerk.py), when CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY
+  are set: each person signs in with their own account; admins are the
+  Clerk users marked {"role": "admin"} in public metadata. The passwords
+  above keep working alongside until they are removed from Vercel.
 - API tokens (backend/tokens.py), sent as "Authorization: Bearer ...",
   act like a signed-in member: start and read runs, never manage.
 
@@ -21,6 +25,8 @@ import time
 
 from fastapi import HTTPException, Request
 
+from backend import clerk
+
 
 COOKIE_NAME = "portal_session"
 SESSION_SECONDS = 12 * 60 * 60
@@ -29,11 +35,15 @@ ROLES = ("member", "admin")
 
 def is_enabled():
     """Is sign-in required to use the portal at all?"""
-    return bool(os.getenv("PORTAL_PASSWORD"))
+    return bool(os.getenv("PORTAL_PASSWORD")) or clerk.enabled()
 
 
 def admin_enabled():
-    return bool(os.getenv("ADMIN_PASSWORD"))
+    return bool(os.getenv("ADMIN_PASSWORD")) or clerk.enabled()
+
+
+def password_login_enabled():
+    return bool(os.getenv("PORTAL_PASSWORD") or os.getenv("ADMIN_PASSWORD"))
 
 
 def _key():
@@ -69,6 +79,11 @@ def _token_claims(token):
         return None, None
     if expires <= time.time() or role not in ROLES:
         return None, None
+    # A password session only counts while that password is set (once the
+    # passwords are removed in favour of Clerk, old sessions stop working,
+    # and the signing key is never a guessable default).
+    if not os.getenv("ADMIN_PASSWORD" if role == "admin" else "PORTAL_PASSWORD"):
+        return None, None
     return role, name or None
 
 
@@ -92,12 +107,38 @@ def role_for_password(password):
     return None
 
 
+def clerk_identity(request: Request):
+    """The Clerk user making the request ({role, name, email, user_id}), else None."""
+    state = getattr(request, "state", None)
+    if state is not None and hasattr(state, "clerk_identity"):
+        return state.clerk_identity
+    found = clerk.identify(request) if clerk.enabled() else None
+    if state is not None:
+        state.clerk_identity = found
+    return found
+
+
 def request_role(request: Request):
-    return token_role(request.cookies.get(COOKIE_NAME))
+    role = token_role(request.cookies.get(COOKIE_NAME))
+    if role:
+        return role
+    person = clerk_identity(request)
+    return person["role"] if person else None
 
 
 def request_name(request: Request):
-    return _token_claims(request.cookies.get(COOKIE_NAME))[1]
+    name = _token_claims(request.cookies.get(COOKIE_NAME))[1]
+    if name or token_role(request.cookies.get(COOKIE_NAME)):
+        return name
+    person = clerk_identity(request)
+    return person["name"] if person else None
+
+
+def request_email(request: Request):
+    if token_role(request.cookies.get(COOKIE_NAME)):
+        return None
+    person = clerk_identity(request)
+    return person["email"] if person else None
 
 
 def _bearer(request: Request):
@@ -142,14 +183,15 @@ def require_auth(request: Request):
 
 
 LOCKED_MESSAGE = (
-    "Locked: set ADMIN_PASSWORD in Vercel (Settings > Environment Variables) "
-    "and redeploy to manage orgs, schedules, alerts and tokens, then sign in as admin."
+    "Locked: set up Clerk sign-in (CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY) or "
+    "ADMIN_PASSWORD in Vercel (Settings > Environment Variables) and redeploy to "
+    "manage orgs, schedules, alerts and tokens, then sign in as admin."
 )
 
 
 def can_manage(request):
-    """Who may change setup: only signed-in admins, and only once
-    ADMIN_PASSWORD is set. API tokens never may."""
+    """Who may change setup: only signed-in admins (by ADMIN_PASSWORD or a
+    Clerk admin). API tokens never may."""
     if getattr(request.state, "api_token", None) or _bearer(request):
         return False
     return admin_enabled() and request_role(request) == "admin"

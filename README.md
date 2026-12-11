@@ -226,8 +226,13 @@ Copy `.env.example` to `.env` and fill it in. Never commit `.env`.
 | `CORS_ORIGINS` | No | Only if dashboard and API are on different sites |
 | `SETTINGS_KEY` | Recommended (set on Vercel) | Encryption key for org secrets in the database |
 | `ALLOW_BROWSER_TESTS` | No (`1` on Vercel) | Lets the portal write and upload tests |
-| `PORTAL_PASSWORD` | Recommended | Everyone must sign in with it to use the portal |
-| `ADMIN_PASSWORD` | Recommended | Sign-in for managing orgs and browser-written tests |
+| `CLERK_PUBLISHABLE_KEY` | Recommended | Clerk sign-in: each person has their own account (see "Sign-in with Clerk") |
+| `CLERK_SECRET_KEY` | With the above | Clerk secret key (server only; mark Sensitive) |
+| `CLERK_ADMIN_EMAILS` | No | Emails that are always admin (for the first admin) |
+| `CLERK_ALLOWED_DOMAINS` | No | Only these email domains get in, e.g. `prolifics.com` |
+| `CLERK_AUTHORIZED_PARTIES` | No | Site addresses allowed to use Clerk tokens (default: the site itself) |
+| `PORTAL_PASSWORD` | Optional | Shared password for everyone (works alongside Clerk until removed) |
+| `ADMIN_PASSWORD` | Optional | Shared admin password (works alongside Clerk until removed) |
 | `SF_ALLOW_PRODUCTION_WRITES` | No | `1` lets record-creating tests run when the `SF_*` org is production |
 
 `SF_USERNAME` and `SF_PRIVATE_KEY_PATH` are not used by the current login
@@ -321,8 +326,9 @@ scope "Preview").
   and data on hover; data is cached and refreshed in the background
 - Light and dark themes (solid colors), motion that respects the OS
   "reduce motion" setting, keyboard accessible, bottom tab bar on phones
-- Sign-in: with `PORTAL_PASSWORD` set, everyone signs in; with
-  `ADMIN_PASSWORD`, only admins manage orgs and write tests
+- Sign-in: personal accounts with Clerk (admins are marked in Clerk), or
+  the shared `PORTAL_PASSWORD` / `ADMIN_PASSWORD`; only admins manage
+  orgs, schedules, alerts, tokens and browser-written tests
 
 ## 5. API
 
@@ -382,11 +388,40 @@ its own preview link. GitHub is the source of truth; avoid deploying
 from a local folder with `vercel deploy --prod`, or the live site will run
 code that is not on GitHub.
 
-**Sign-in:** set `PORTAL_PASSWORD` and `ADMIN_PASSWORD` in Vercel
-(Settings → Environment Variables, Production; mark them Sensitive), then
-redeploy. Until `ADMIN_PASSWORD` is set, everything that changes setup
-(orgs, schedules, alerts, tokens, known issues) is locked; with
-`PORTAL_PASSWORD` unset, anyone with the link can view results and run tests.
+**Sign-in with Clerk (recommended):** each person signs in with their own
+account and sets their own password (or uses Google / Microsoft). Adding or
+removing people happens in Clerk, never in Vercel.
+
+1. Create an application at [clerk.com](https://clerk.com). Choose the
+   sign-in options (email, Google, Microsoft).
+2. Clerk dashboard → **Configure → Restrictions**: turn on **Restricted**
+   sign-ups (only invited people can join). Optionally add your company
+   domain to the allowlist.
+3. Clerk dashboard → **API keys**: copy the two keys into Vercel
+   (Settings → Environment Variables, Production): `CLERK_PUBLISHABLE_KEY`
+   (`pk_...`) and `CLERK_SECRET_KEY` (`sk_...`, mark it Sensitive). Redeploy.
+4. **Make yourself admin:** Clerk dashboard → **Users** → you → **Metadata**
+   → *Public*: `{"role": "admin"}`. Everyone else is a member (can view
+   results and run tests). To take someone's access away, delete or ban them
+   in Clerk, or set `{"role": "none"}`.
+5. **Add people:** Clerk dashboard → **Users → Invitations**. They get an
+   email and choose their own password.
+6. Once Clerk sign-in works, remove `PORTAL_PASSWORD` and `ADMIN_PASSWORD`
+   from Vercel and redeploy: the password form disappears and old password
+   sessions stop working.
+
+A *development* Clerk instance (keys `pk_test_` / `sk_test_`) works on the
+`vercel.app` address but shows a "development mode" badge and has user
+limits. A *production* instance (`pk_live_` / `sk_live_`) needs a domain you
+own, e.g. `testhub.yourcompany.com` pointed at Vercel (Vercel → Settings →
+Domains), plus the DNS records Clerk lists. API tokens for CI keep working
+either way. Settings → Access shows which sign-in is active.
+
+**Sign-in with shared passwords:** set `PORTAL_PASSWORD` and
+`ADMIN_PASSWORD` instead (mark them Sensitive), then redeploy. Without Clerk
+or `ADMIN_PASSWORD`, everything that changes setup (orgs, schedules,
+alerts, tokens, known issues) is locked; without Clerk or
+`PORTAL_PASSWORD`, anyone with the link can view results and run tests.
 
 The live site has `ADMIN_PASSWORD`, `PORTAL_PASSWORD` and `CRON_SECRET` set
 (Production, Sensitive). The values are kept outside the repository.
@@ -406,17 +441,21 @@ following one after two hours). One run at a time.
   and are write-only: the API never returns them.
 - Login URLs must be `https://*.salesforce.com`, so the server only ever
   sends credentials to Salesforce.
-- Browser-written tests run as Python on the server: set `ADMIN_PASSWORD`
-  so only admins can write them. Test processes get the selected org's
+- Browser-written tests run as Python on the server: only admins (Clerk
+  role `admin`, or `ADMIN_PASSWORD`) can write them. Test processes get the selected org's
   credentials but not the database URL or other server secrets (AWS keys,
   tokens, passwords). To turn the editor off, remove `ALLOW_BROWSER_TESTS`
   on Vercel and redeploy.
 
 - Never commit `.env`, `.env.local`, Salesforce credentials, access tokens
   or private keys (all are in `.gitignore` and `.vercelignore`).
-- Until `ADMIN_PASSWORD` is set, setup changes are locked for everyone;
-  until `PORTAL_PASSWORD` is set, anyone with the URL can view results and
-  run tests. Set both, and prefer a sandbox org.
+- Clerk sessions are checked on every request: the token's signature
+  (Clerk's public keys), issuer, expiry and site; the role is read from
+  Clerk (cached for a minute), so removing someone takes effect within a
+  minute. Clerk keys are never given to test processes.
+- Without Clerk or `ADMIN_PASSWORD`, setup changes are locked for everyone;
+  without Clerk or `PORTAL_PASSWORD`, anyone with the URL can view results
+  and run tests. Prefer a sandbox org.
 - API tokens are stored hashed, shown once, act as members (never admins),
   and can be revoked; every use is in the activity log.
 - Alerts only go to Slack or Microsoft Teams webhook hosts over https.

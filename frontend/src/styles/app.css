@@ -596,6 +596,8 @@ label.field .hint { font-weight: 400; color: var(--ink-3); font-size: 12px; }
 .login-card p { color: var(--ink-3); margin: 6px 0 22px; }
 .login-card form { display: flex; flex-direction: column; gap: 14px; }
 .login-card .input, .login-card .btn { height: 40px; }
+.login-clerk { display: flex; flex-direction: column; align-items: center; gap: 18px; animation: pop var(--t-slow) var(--ease-out) both; }
+.login-clerk > .brand { font-size: 15px; }
 
 /* ========================================================== responsive */
 

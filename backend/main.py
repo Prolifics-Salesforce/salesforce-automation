@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend import (
-    activity, alerts, apex, appsettings, auth, catalog, connections, custom_tests, db, runs,
+    activity, alerts, apex, appsettings, auth, catalog, clerk, connections, custom_tests, db, runs,
     schedules, secretbox, sweeper, tokens, worker,
 )
 from backend.test_runner import DEFAULT_TIMEOUT, run_tests
@@ -124,6 +124,10 @@ def _session(request, role=None):
         "browser_tests": custom_tests.enabled(),
         "role": role,
         "name": auth.request_name(request) if role else None,
+        "email": auth.request_email(request) if role else None,
+        # Sign-in methods the login page offers.
+        "password_login": auth.password_login_enabled(),
+        "clerk_publishable_key": clerk.publishable_key() if clerk.enabled() else None,
     }
 
 
@@ -209,6 +213,7 @@ def get_config():
         "auth_enabled": auth.is_enabled(),
         "admin_enabled": auth.admin_enabled(),
         "admin_locked": not auth.admin_enabled(),
+        "sign_in": "Clerk" if clerk.enabled() else ("Password" if auth.password_login_enabled() else "Open"),
         "browser_tests": custom_tests.enabled(),
         "settings_key": secretbox.has_dedicated_key(),
         "alerts": alerts.public_config() if db.is_enabled() else None,
